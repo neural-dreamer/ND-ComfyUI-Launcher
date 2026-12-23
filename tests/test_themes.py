@@ -46,11 +46,61 @@ class Themes(unittest.TestCase):
         lime = ui.THEMES["lime_noir"]["tokens"]
         self.assertGreater(ui.QColor(lime["GREEN"]).hue() - ui.QColor(lime["CYAN"]).hue(), 70)
 
+    def test_theme_change_keeps_notifications_embedded(self):
+        result = subprocess.run([sys.executable, "-B", __file__, "--notifications"],
+                                env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),
+                                capture_output=True, encoding="utf8", errors="replace", timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
     def test_card_reflow(self):
         result = subprocess.run([sys.executable, "-B", __file__, "--grid"],
                                 env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1"),
                                 capture_output=True, encoding="utf8", errors="replace", timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+
+if __name__ == "__main__" and "--notifications" in sys.argv:
+    from tempfile import TemporaryDirectory
+    from PySide6.QtCore import QEvent, QObject
+
+    class WindowWatch(QObject):
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Show and isinstance(obj, ui.QWidget) and obj.isWindow():
+                popups.append(type(obj).__name__)
+            return False
+
+    with TemporaryDirectory() as folder:
+        ui.CONFIG_PATH = Path(folder) / "nd_launcher.json"
+        ui.detect_root = lambda: None
+        ui.ApiControl.restore_listener = lambda self: None
+        for name in ("_setup_tray", "_check_launcher_update", "_start_browser_bridge", "_platform_startup"):
+            setattr(ui.MainWindow, name, lambda self: None)
+        app = ui.QApplication([])
+        window = ui.MainWindow()
+        window.show()
+        app.processEvents()
+        popups = []
+        watch = WindowWatch()
+        app.installEventFilter(watch)
+        window.disk_monitor.warnings = {"D:": dict(space="low", volume="D:", total_bytes=500 << 30,
+                                                  free_bytes=42 << 30, role="build")}
+        window.notices.render()
+        window.nav_buttons["settings"].click()
+        for index, theme in enumerate([*list(ui.THEMES)[1:], "neon"]):
+            if index == 2:
+                window.api.pending_ids = {"test"}
+            if index == 4:
+                window.disk_monitor.warnings.clear()
+            window.theme_buttons[theme].click()
+            app.processEvents()
+            assert ui.get_theme() == theme
+            assert window.notices.isVisible() and not window.notices.isWindow()
+            assert window.notices.review.isVisible() == (index >= 2)
+        window.api.pending_ids.clear()
+        window.notices.sync()
+        assert not window.notices.isVisible()
+        app.removeEventFilter(watch)
+        assert not popups, popups
 
 
 if __name__ == "__main__" and "--grid" in sys.argv:

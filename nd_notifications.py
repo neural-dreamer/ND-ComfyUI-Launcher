@@ -167,7 +167,8 @@ class DiskSettings(QFrame):
 
 class NotificationBar(QFrame):
     def __init__(self, owner, t, icon, colors, language):
-        super().__init__()
+        # render() can show the bar before the layout receives it.
+        super().__init__(owner.centralWidget())
         self.owner, self.t, self.icon, self.colors = owner, t, icon, colors
         self.number_locale = QLocale(language)
         self.monitor = owner.disk_monitor
@@ -187,7 +188,7 @@ class NotificationBar(QFrame):
         row.addStretch()
         self.settings = self.action("settings", t("Настроить проверку дисков"), self.open_settings)
         row.addWidget(self.settings)
-        self.review = owner.api.approval_banner()
+        self.review = owner.api.approval_banner(self)
         row.addWidget(self.review)
         # One line at the current font size, regardless of drive count or pending approvals.
         self.review.ensurePolished()

@@ -238,8 +238,9 @@ class ApiControl(QObject):
             self.hub.close()
             self.hub = None
 
-    def approval_banner(self):
+    def approval_banner(self, parent):
         self.banner = self.button("", self.open_pending, "ApprovalBanner")
+        self.banner.setParent(parent)
         self.banner.setCursor(Qt.PointingHandCursor)
         self.render_pending()
         return self.banner
