@@ -118,12 +118,37 @@ class BrowserServer:
                 self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-ND-Token')
                 self.end_headers()
 
+            def reject_post(self, status, error):
+                # On Windows closing with unread POST bytes can reset the socket
+                # before the client receives the denial. Discard a bounded body,
+                # never parse it or dispatch an unauthorized request to the GUI.
+                lengths = self.headers.get_all("Content-Length", [])
+                if (len(lengths) == 1 and "Transfer-Encoding" not in self.headers
+                        and re.fullmatch(r"[0-9]{1,5}", lengths[0])):
+                    remaining = int(lengths[0])
+                    deadline = time.monotonic() + .2
+                    try:
+                        while 0 < remaining <= MAX_BODY:
+                            wait = deadline - time.monotonic()
+                            if wait <= 0:
+                                break
+                            self.connection.settimeout(wait)
+                            part = self.rfile.read1(remaining)
+                            if not part:
+                                break
+                            remaining -= len(part)
+                    except OSError:
+                        pass
+                    finally:
+                        self.connection.settimeout(5)
+                self.reply(status, {'ok': False, 'error': error})
+
             def do_POST(self):
                 supplied = self.headers.get('X-ND-Token', '')
                 if not self.origin_ok() or not hmac.compare_digest(supplied.encode(), owner.token.encode()):
-                    return self.reply(403, {'ok': False, 'error': 'Pairing key rejected'})
+                    return self.reject_post(403, 'Pairing key rejected')
                 if self.path not in ('/ping', '/prepare', '/commit'):
-                    return self.reply(404, {'ok': False, 'error': 'Unknown action'})
+                    return self.reject_post(404, 'Unknown action')
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
                     if not 0 < length <= MAX_BODY:

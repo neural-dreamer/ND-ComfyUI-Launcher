@@ -1,0 +1,280 @@
+{
+  "id": "74c85244-542a-4d05-b79c-cad8de03972f",
+  "revision": 0,
+  "last_node_id": 5,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        330,
+        80
+      ],
+      "size": [
+        270,
+        314
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        "nd-reference.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "nd-reference.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "ImageScale",
+      "pos": [
+        660,
+        80
+      ],
+      "size": [
+        301.5396484375,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "widgets_values": [
+        "lanczos",
+        256,
+        256,
+        "disabled"
+      ],
+      "widgets_values_named": {
+        "upscale_method": "lanczos",
+        "width": 256,
+        "height": 256,
+        "crop": "disabled"
+      }
+    },
+    {
+      "id": 3,
+      "type": "ImageQuantize",
+      "pos": [
+        990,
+        80
+      ],
+      "size": [
+        272.3912109375,
+        82
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "ImageQuantize",
+        "nd_ui_src": {
+          "uid": "src3",
+          "tag": "palette"
+        }
+      },
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "widgets_values": [
+        32,
+        "none"
+      ],
+      "widgets_values_named": {
+        "colors": 32,
+        "dither": "none"
+      }
+    },
+    {
+      "id": 4,
+      "type": "SaveImage",
+      "pos": [
+        1320,
+        80
+      ],
+      "size": [
+        311.087890625,
+        58
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {},
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        "L12-test"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "L12-test"
+      }
+    },
+    {
+      "id": 5,
+      "type": "NDUI",
+      "pos": [
+        300,
+        550
+      ],
+      "size": [
+        760,
+        502
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "NDUI"
+      },
+      "inputs": [],
+      "outputs": [],
+      "widgets_values": [
+        ""
+      ],
+      "widgets_values_named": {
+        "nd_ui": ""
+      }
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "IMAGE"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "nd_ui": {
+      "sources": [
+        {
+          "uid": "src3",
+          "class": "ImageQuantize",
+          "title": "Palette",
+          "tag": "palette"
+        }
+      ],
+      "pages": [
+        {
+          "id": "p1",
+          "name": "Palette"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "colors",
+          "page": "p1",
+          "type": "number",
+          "x": 30,
+          "y": 30,
+          "w": 240,
+          "h": 60,
+          "slots": {
+            "value": {
+              "src": "src3",
+              "name": "colors",
+              "kind": "widget"
+            }
+          },
+          "props": {
+            "min": 4,
+            "max": 128
+          }
+        }
+      ]
+    },
+    "ds": {
+      "scale": 1,
+      "offset": [
+        0,
+        0
+      ]
+    },
+    "frontendVersion": "1.61.13"
+  },
+  "version": 0.4
+}

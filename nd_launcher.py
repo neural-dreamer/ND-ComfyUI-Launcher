@@ -32,16 +32,16 @@ import getpass
 import secrets
 from pathlib import Path
 
-from PySide6.QtCore import (QTranslator, QLibraryInfo, QLocale, Qt, QObject, QProcess, QProcessEnvironment, QTimer, QUrl, QRectF, QPointF, QSize,
+from PySide6.QtCore import (QTranslator, QLibraryInfo, QLocale, Qt, QObject, QProcess, QProcessEnvironment, QSharedMemory, QTimer, QUrl, QRectF, QPointF, QSize,
                             QThread, Signal, QEvent, QVariantAnimation, QEasingCurve)
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath, QLinearGradient, QPen, QBrush, QIcon, QPixmap,
                            QDesktopServices, QImage, QTextCursor, QTextCharFormat, QTextDocument, QGuiApplication, QPalette, QRegion)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QPushButton, QComboBox, QDialog, QCheckBox, QSpinBox, QLineEdit, QPlainTextEdit, QTextBrowser,
-    QStackedWidget, QSplitter, QFileDialog, QMessageBox, QProgressBar, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QInputDialog, QGraphicsDropShadowEffect, QScrollArea, QButtonGroup, QTableWidget,
+    QPushButton, QComboBox, QDialog, QDialogButtonBox, QCheckBox, QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit, QTextBrowser,
+    QStackedWidget, QFileDialog, QMessageBox, QProgressBar, QTreeWidget, QTreeWidgetItem,
+    QHeaderView, QInputDialog, QProxyStyle, QStyle, QGraphicsDropShadowEffect, QScrollArea, QButtonGroup, QTableWidget,
     QTableWidgetItem, QAbstractItemView, QSizePolicy, QSystemTrayIcon, QMenu, QAbstractButton, QRadioButton,
 )
 
@@ -55,7 +55,17 @@ import nd_backup as backup
 import nd_backend as penv
 import nd_backend_install as penv_install
 import nd_modelpaths as modelpaths
+import nd_resolution as resolution
+import nd_inspection
+import nd_operations as ops
+import nd_nodes as nodes
+from nd_nodes_qt import Packages
+from nd_layout_qt import adjustable, columns, panes, workflow_heading, WorkflowSectionButton
+from nd_api_qt import ApiControl
+from nd_inspection import observe_line, run_event, safe_flags
+from nd_notifications import DiskMonitor, DiskSettings, NotificationBar
 import nd_wfinstall as wfi
+import nd_workflow_downloads as wf_downloads
 
 try:
     from nd_i18n import TRANSLATIONS
@@ -111,15 +121,41 @@ def install_qt_translator(code):
 
 
 APP_TITLE = "ND · ComfyUI Launcher"
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 DEFAULT_PORT = 8188
 BRAND_NAME = "Neural Dreamer"
 REPO_URL = "https://github.com/neural-dreamer/ND-ComfyUI-Launcher"
 # аргументы, которые добавляются к любому пресету запуска
 # Флаги, включаемые галочками на вкладке «Запуск» (по умолчанию все включены): ключ конфига → аргументы.
 LAUNCH_FLAGS = [("arg_manager", ["--enable-manager"]),
-                ("arg_manager_legacy", ["--enable-manager-legacy-ui"]),
-                ("arg_upload", ["--max-upload-size", "999"])]
+                ("arg_manager_legacy", ["--enable-manager-legacy-ui"])]
+
+def upload_arg(argv):
+    values=[]
+    for i,a in enumerate(argv):
+        if a.split("=",1)[0]=="--max-upload-size":
+            values.append(a.partition("=")[2] if "=" in a else argv[i+1] if i+1<len(argv) else "")
+    if not values:
+        return None
+    if len(values)!=1 or not re.fullmatch("[0-9]{1,7}",values[0]) or not 1<=int(values[0])<=1048576:
+        return False
+    return int(values[0])
+
+
+def valid_upload(argv):
+    return upload_arg(argv) is not False
+
+
+def upload_caption(argv,active=None):
+    if not valid_upload(argv):
+        return tr("Проверьте --max-upload-size. Укажите один положительный лимит в МБ.")
+    def label(args):
+        n=upload_arg(args)
+        return str(n)+" "+tr("МБ") if n else tr("По умолчанию ComfyUI")
+    if active is None:
+        return label(argv)
+    return tr("Применено")+ " · "+label(active)+(" → "+label(argv) if upload_arg(active)!=upload_arg(argv) else "")
+
 
 # ─────────────────────────────────── темы ─────────────────────────────────────
 # CYAN / PINK — два конца фирменного градиента; где они равны, акцент плоский.
@@ -162,6 +198,45 @@ THEMES = {
             CONSOLE_BG="#0c0c0c", CONSOLE_TEXT="#cccccc", ALT_ROW="#2f2f2f",
             R_SM="4px", R_IN="4px", R_BTN="4px", R_LG="6px", R_PANEL="8px", R_PILL="4px",
             GLOW1=(0, 0, 0, 0), GLOW2=(0, 0, 0, 0),
+        )),
+    "sakura": dict(
+        name="Сакура", desc="Розовые лепестки и сирень на сливовом фоне",
+        tokens=dict(
+            BG="#160f19", SURFACE="#211724", SURFACE2="#302135", BORDER="#49334a", BORDER_STRONG="#865c80",
+            TEXT="#fff1f6", MUTED="#c4a8bf", CYAN="#ffabc9", PINK="#c6a6ff", GREEN="#67e5bc", YELLOW="#ffda83",
+            RED="#ff8276", ON_ACCENT="#230e23", ACC_H1="#ffc7d9", ACC_H2="#d6c1ff",
+            SEL="rgba(255,171,201,66)", SEL_MID="rgba(255,171,201,52)", SEL_SOFT="rgba(255,171,201,38)",
+            NAV1="rgba(255,171,201,54)", NAV2="rgba(198,166,255,12)", ACC2_SOFT="rgba(198,166,255,35)",
+            LINK_HOVER="rgba(198,166,255,23)", DIS_TEXT="#91788d", DIS_BORDER="#372638", DIS_BG="#241a27",
+            CONSOLE_BG="#120c15", CONSOLE_TEXT="#ecdbe6", ALT_ROW="#281c2b",
+            R_SM="6px", R_IN="9px", R_BTN="12px", R_LG="14px", R_PANEL="16px", R_PILL="18px",
+            GLOW1=(255, 140, 184, 85), GLOW2=(185, 128, 255, 55),
+        )),
+    "frost": dict(
+        name="Иней", desc="Ледяной голубой и лаванда на глубоком синем",
+        tokens=dict(
+            BG="#0c1829", SURFACE="#13253b", SURFACE2="#1c334d", BORDER="#405e7c", BORDER_STRONG="#789cbd",
+            TEXT="#f0f8ff", MUTED="#b2c8df", CYAN="#89e4ff", PINK="#bbaaff", GREEN="#64e7b5", YELLOW="#ffdc85",
+            RED="#ff918d", ON_ACCENT="#09172e", ACC_H1="#bcf0ff", ACC_H2="#d4caff",
+            SEL="rgba(137,228,255,58)", SEL_MID="rgba(137,228,255,46)", SEL_SOFT="rgba(137,228,255,35)",
+            NAV1="rgba(137,228,255,55)", NAV2="rgba(187,170,255,12)", ACC2_SOFT="rgba(187,170,255,35)",
+            LINK_HOVER="rgba(187,170,255,26)", DIS_TEXT="#7891ad", DIS_BORDER="#29415b", DIS_BG="#17293e",
+            CONSOLE_BG="#071323", CONSOLE_TEXT="#d4e7fa", ALT_ROW="#172c44",
+            R_SM="4px", R_IN="6px", R_BTN="8px", R_LG="10px", R_PANEL="12px", R_PILL="14px",
+            GLOW1=(137, 228, 255, 70), GLOW2=(187, 170, 255, 45),
+        )),
+    "lime_noir": dict(
+        name="Lime Noir", desc="Яркий лайм на матовом чёрном",
+        tokens=dict(
+            BG="#090b09", SURFACE="#121510", SURFACE2="#1e221b", BORDER="#343a2c", BORDER_STRONG="#717f58",
+            TEXT="#f2f6e9", MUTED="#afb9a3", CYAN="#ccff4a", PINK="#91e74c", GREEN="#45e7c0", YELLOW="#ffc65b",
+            RED="#ff807d", ON_ACCENT="#0d1605", ACC_H1="#dfff82", ACC_H2="#aaf673",
+            SEL="rgba(204,255,74,58)", SEL_MID="rgba(204,255,74,47)", SEL_SOFT="rgba(204,255,74,32)",
+            NAV1="rgba(204,255,74,48)", NAV2="rgba(145,231,76,9)", ACC2_SOFT="rgba(145,231,76,32)",
+            LINK_HOVER="rgba(145,231,76,24)", DIS_TEXT="#7b856e", DIS_BORDER="#293021", DIS_BG="#151911",
+            CONSOLE_BG="#050705", CONSOLE_TEXT="#e1e8d9", ALT_ROW="#171b14",
+            R_SM="3px", R_IN="5px", R_BTN="6px", R_LG="8px", R_PANEL="10px", R_PILL="12px",
+            GLOW1=(204, 255, 74, 55), GLOW2=(145, 231, 76, 20),
         )),
 }
 DEFAULT_THEME = "neon"
@@ -328,9 +403,9 @@ def node_base_name(name: str) -> str:
 
 def list_node_dirs(comfy: Path):
     cn = Path(comfy) / "custom_nodes"
-    if not cn.exists():
+    if not cn.exists() or nodes.linked(Path(comfy)) or nodes.linked(cn):
         return []
-    return sorted([d for d in cn.iterdir() if d.is_dir() and not d.name.startswith((".", "__"))],
+    return sorted([d for d in cn.iterdir() if not nodes.linked(d) and d.is_dir() and not d.name.startswith((".", "__"))],
                   key=lambda d: d.name.lower())
 
 
@@ -350,7 +425,7 @@ def parse_repo_url(text: str):
         return None
     scheme, host, owner, repo, branch = m.groups()
     host = host.lower()
-    if not re.match(r"^[\w.-]+$", repo) or repo.lower() in ("archive", "releases"):
+    if not nodes.valid(repo) or not re.fullmatch(r"[\w.-]+", host) or not nodes.valid(owner) or not re.match(r"^[\w.-]+$", repo) or repo.lower() in ("archive", "releases"):
         return None
     branch = branch.split("/")[0] if branch else None
     clone = t if (not scheme and t.startswith("git@")) else f"https://{host}/{owner}/{repo}.git"
@@ -700,54 +775,11 @@ def _is_abs_path(pth):
 
 
 def parse_extra_model_paths(text, yaml_dir):
-    """Корни моделей из extra_model_paths.yaml (формат ComfyUI): [{name, base, folders: [(ключ, путь)], default}].
-    Без PyYAML: секции верхнего уровня, «ключ: значение» и многострочные значения «|»."""
-    sections, cur, block, block_indent = [], None, None, 0
-    for raw in (text or "").splitlines():
-        line = re.sub(r"(^|\s)#.*$", "", raw.rstrip())
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        st = line.strip()
-        if block is not None and indent > block_indent:
-            block.append(_yaml_unquote(st))
-            continue
-        block = None
-        if indent == 0:
-            cur = None
-            if st.endswith(":"):
-                cur = {"name": _yaml_unquote(st[:-1]), "values": {}}
-                sections.append(cur)
-            continue
-        if cur is None:
-            continue
-        m = re.match(r'^("[^"]*"|\'[^\']*\'|[^:]+?)\s*:\s*(.*)$', st)
-        if not m:
-            continue
-        key, val = _yaml_unquote(m.group(1)), m.group(2).strip()
-        if val in ("|", "|-", "|+", ">", ">-"):
-            cur["values"][key] = block = []
-            block_indent = indent
-        else:
-            cur["values"][key] = [_yaml_unquote(val)] if val else []
     roots = []
-    for sec in sections:
-        vals = sec["values"]
-        bp = os.path.expandvars(os.path.expanduser((vals.get("base_path") or [""])[0]))
-        base = os.path.normpath(bp if _is_abs_path(bp) else os.path.join(yaml_dir, bp))
-        folders = []
-        for key, paths in vals.items():
-            if key in ("base_path", "is_default", "custom_nodes", "download_model_base"):
-                continue
-            for pth in paths:
-                pth = os.path.expandvars(os.path.expanduser(pth))
-                if pth:
-                    full = os.path.normpath(pth if _is_abs_path(pth) else os.path.join(base, pth))
-                    if (key, full) not in folders:
-                        folders.append((key, full))
-        if folders:
-            default = (vals.get("is_default") or ["false"])[0].strip().lower() == "true"
-            roots.append(dict(name=sec["name"], base=base, folders=folders, default=default))
+    for s in modelpaths.parse(text, yaml_dir):
+        folders = list(dict.fromkeys((k, p) for k, p in modelpaths.entry_paths(s) if k != "custom_nodes"))
+        if s["enabled"] and folders:
+            roots.append(dict(name=s["key"], base=s["base"], folders=folders, default=s["is_default"]))
     return roots
 
 
@@ -1247,6 +1279,7 @@ BUILTIN_PRESETS = {
 CUSTOM = "Свой"
 
 DEFAULT_CONFIG = dict(
+    api_sound_enabled=True,
     root="", preset="Стандарт", options=dict(DEFAULT_OPTIONS), listen=False, port=DEFAULT_PORT,
     browser_capture=False, browser_pairing_key="", browser_show_downloads=True,
     check_launcher_updates=True,
@@ -1257,10 +1290,10 @@ DEFAULT_CONFIG = dict(
     browser="", browser_app_mode=False,
     hf_token="", civitai_token="", dl_connections=8, dl_hf_cli=False, dl_last_folder="checkpoints", dl_custom_folders=[],
     minimize_to_tray=False, shortcut_name="ComfyUI Neural Dreamer", shortcut_minimized=False,
-    arg_manager=True, arg_manager_legacy=False, arg_upload=True, legacy_ui_migrated=True,
+    arg_manager=True, arg_manager_legacy=False, arg_upload=True, upload_mib=999, legacy_ui_migrated=True,
     example_replace=True, example_custom="",
     install_deps=True, install_history=[], keep_cuda_torch=True, lang="ru", theme=DEFAULT_THEME,
-    backend_extract="auto", backend_options={},
+    backend_extract="auto", backend_options={}, disk_alerts_enabled=True, disk_alerts_ignored=[],
 )
 
 VRAM_MODES = [
@@ -1312,7 +1345,7 @@ PAGES = [  # ключ, подпись, иконка, обернуть в про�
     ("workflows", "Воркфлоу", "workflows", False),
     ("updates", "Обновления", "updates", True),
     ("backups", "Бэкапы", "backup", True),
-    ("install", "Установка нод", "install", True),
+    ("install", "Кастомные ноды", "install", True),
     ("models", "Загрузка моделей", "cloud", True),
     ("modelpaths", "Пути к моделям", "link", True),
     ("transfer", "Перенос", "transfer", True),
@@ -1384,17 +1417,90 @@ NDESC_NOT_FOUND = "Описания воркфлоу не найдены."
 
 
 def norm_key(s: str) -> str:
-    s = str(s).replace("\\", "/").strip().lstrip("./").lower()
-    if s.startswith("workflows/"):
-        s = s[len("workflows/"):]
-    return s
+    return str(s).replace(chr(92), "/").strip().lstrip("./").casefold().removeprefix("workflows/")
+
+
+def resolution_text(code):
+    return {
+        "found": tr("Найдена"), "missing": tr("Не найдена"), "unavailable": tr("Каталог недоступен"),
+        "multiple": tr("Несколько совпадений"), "different": tr("Другая версия"),
+        "restart": tr("Требуется перезапуск"), "review": tr("Требуется проверка"),
+        "package_missing": tr("Пакет не найден"), "disabled": tr("Пакет отключён"),
+        "import_failed": tr("Ошибка импорта"), "library_missing": tr("Не найдена библиотека Python"),
+        "class_missing": tr("Класс не зарегистрирован"), "conflict": tr("Конфликт пакетов"),
+        "exact": tr("Точный путь"), "name": tr("Совпадение имени"), "ambiguous": tr("Неоднозначная карточка"),
+        "none": tr("Нет карточки"), "checking": tr("Проверяю…")
+    }.get(code, code)
+
+
+def model_status(row):
+    text = resolution_text(row["status"])
+    if row.get("priority"):
+        text += " · №" + str(row["priority"])
+    if row.get("unavailable") and row["status"] != "unavailable":
+        text += " · " + tr("Каталог недоступен")
+    if row.get("different") is True:
+        text += " · " + tr("Разное содержимое")
+    elif row.get("different", False) is None:
+        text += " · " + tr("Требуется проверка")
+    if row.get("pending") and row["status"] != "restart":
+        text += " · " + tr("Требуется перезапуск")
+    return text
+
+
+def model_details(row):
+    return "\n".join(("№" + str(m["priority"] or "—") + "  " + m["path"]) for m in row.get("matches", []))
+
+
+def model_role(model):
+    roles = {"required": tr("Обязательная"), "enabled": tr("Включено"),
+             "disabled": tr("Ветка выключена"), "alternative": tr("Альтернатива"),
+             "documentation": tr("Упоминание"), "uncertain": tr("Требуется проверка")}
+    text = roles[model["role"]]
+    if model["profile_required"] and model["role"] not in resolution.evidence.ACTIVE:
+        text += " · " + tr("Нужна для регистрации")
+    return text
+
+
+def model_origins(model):
+    origins = {"proxy": tr("Вход подграфа"), "widget": tr("Исходный виджет"),
+               "loader": tr("Загрузчик"), "stack": tr("Стек LoRA"),
+               "dynamic": tr("Значение неизвестно"), "metadata": tr("Метаданные"),
+               "note": tr("заметка"), "card": "NDESC"}
+    return [f'{origins[r["origin"]]} · {r["node"]} · {r["field"]}'
+            + (" · ND UI" if r.get("nd_ui") else "")
+            + (" ← "+r["gate"] if r.get("gate") else "") for r in model["reasons"]]
+
+
+def model_counts(pairs):
+    current = [state for m,state in pairs if m["role"] in resolution.evidence.ACTIVE]
+    missing = sum(s["status"]=="missing" for s in current)
+    check = sum(s["status"] not in ("missing","found") or s["pending"] for s in current)
+    unknown = sum(m["role"]=="uncertain" for m,s in pairs)
+    return tr("Активные модели · {0}   Отсутствуют · {1}   Проверить · {2}   Неясная ветка · {3}",
+              len(current),missing,check,unknown)
+
+
+def render_classes(rows):
+    lines = []
+    for row in rows:
+        status = tr("Зарегистрирован") if row["status"] == "found" else resolution_text(row["status"])
+        if row.get("registered") and row["status"]!="found":
+            status = tr("Зарегистрирован") + " · " + status
+        details = [row["name"], status, row["package"], row["version"]]
+        if row["expected"]:
+            details.append(tr("В графе {0}", row["expected"]))
+        details.extend(row["missing"])
+        lines.append(" · ".join(html.escape(str(t)) for t in details if t))
+    return "<br>".join(lines)
 
 
 class NDescIndex:
     """Все описания из utils/*.ndesc, объединённые в один индекс."""
 
     def __init__(self):
-        self.files = []        # загруженные файлы
+        self.files = []
+        self.copies = {}
         self.errors = []       # (файл, текст ошибки)
         self.build = {}        # блок "build" из первого файла, где он есть
         self.by_path = {}      # "flux/txt2img.json" -> entry
@@ -1418,32 +1524,38 @@ class NDescIndex:
                 if not isinstance(data, dict) or data.get("format") != "ndesc":
                     raise ValueError(tr('нет поля "format": "ndesc"'))
                 ver = int(data.get("version", 1))
-                if ver > 1:
-                    idx.errors.append((f.name, tr('версия формата {0} новее, чем знает лаунчер — читаю как v1', ver)))
+                if ver != 1:
+                    idx.errors.append((f.name, tr("Неподдерживаемая версия NDESC {0}", ver)))
+                    continue
                 wfs = data.get("workflows", {})
                 if isinstance(wfs, list):  # допускаем и список с полем "file"
-                    wfs = {w.get("file", ""): w for w in wfs if isinstance(w, dict)}
-                if not isinstance(wfs, dict):
+                    entries = [(w.get("file", ""), w) for w in wfs if isinstance(w, dict)]
+                elif isinstance(wfs, dict):
+                    entries = wfs.items()
+                else:
                     raise ValueError(tr('"workflows" должен быть объектом'))
                 if not idx.build and isinstance(data.get("build"), dict):
                     idx.build = data["build"]
-                for key, entry in wfs.items():
+                for key, entry in entries:
                     if not key or not isinstance(entry, dict):
                         continue
                     k = norm_key(key)
                     entry = dict(entry)
                     entry["_key"] = key
-                    idx.by_path[k] = entry
-                    idx.by_name.setdefault(k.rsplit("/", 1)[-1], entry)
+                    idx.by_path.setdefault(k, []).append(entry)
+                    idx.by_name.setdefault(k.rsplit("/", 1)[-1], []).append(entry)
                     idx.base_dirs[id(entry)] = f.parent
                 idx.files.append(f)
             except Exception as e:
                 idx.errors.append((f.name, str(e)))
         return idx
 
-    def find(self, rel_path: str):
+    def match(self, rel_path):
         k = norm_key(rel_path)
-        return self.by_path.get(k) or self.by_name.get(k.rsplit("/", 1)[-1])
+        return resolution.card_match(self.by_path, self.by_name, k, self.copies.get(k.rsplit("/", 1)[-1], 1))
+
+    def find(self, rel_path: str):
+        return self.match(rel_path)[1]
 
     def base_dir(self, entry):
         return self.base_dirs.get(id(entry))
@@ -1779,6 +1891,10 @@ QToolTip { background: @SURFACE2; color: @TEXT; border: 1px solid @CYAN; padding
 #Subtitle, #Muted { color: @MUTED; }
 #PageTitle { font-size: 24px; font-weight: 800; }
 #PanelTitle { font-size: 14px; font-weight: 700; color: @CYAN; }
+#TaskServer { font-size: 14px; font-weight: 700; color: @MUTED; }
+#TaskServer[phase="ready"] { color: @GREEN; }
+#TaskServer[phase="pending"] { color: @YELLOW; }
+#TaskServer[phase="warning"] { color: @RED; }
 #Mono { font-family: "Cascadia Mono", "Consolas", monospace; color: @TEXT; }
 
 #Panel { background: @SURFACE; border: 1px solid @BORDER; border-radius: @R_PANEL; }
@@ -1804,6 +1920,19 @@ QPushButton#Danger:hover { border-color: @RED; color: @RED; }
 QPushButton#Accent { border-color: @PINK; }
 QPushButton#Accent:hover { background: @ACC2_SOFT; }
 
+QPushButton#AccessMode { min-width: 100px; padding: 9px 10px; border-radius: @R_IN; }
+QPushButton#AccessMode:checked { background: @CYAN; border-color: @CYAN; color: @ON_ACCENT; }
+QPushButton#AccessMode:focus { border: 2px solid @TEXT; padding: 8px 9px; }
+QPushButton#AccessMode:checked:disabled { background: @BORDER; border-color: @BORDER_STRONG; color: @MUTED; }
+#NotificationBar { background: @SURFACE; border-top: 1px solid @BORDER_STRONG; }
+#DiskNotice { background: transparent; border: none; }
+#ApprovalPrompt { color: @TEXT; font-weight: 600; }
+QPushButton#NoticeAction { background: transparent; padding: 6px; border: 1px solid transparent; border-radius: @R_SM; }
+QPushButton#NoticeAction:hover, QPushButton#NoticeAction:focus { background: @SURFACE2; border-color: @BORDER_STRONG; }
+QPushButton#ApprovalBanner { border: 1px solid @CYAN; border-radius: @R_IN;
+    background: @NAV1; color: @CYAN; padding: 6px 14px; font-weight: 600; }
+QPushButton#ApprovalBanner:hover, QPushButton#ApprovalBanner:focus { background: @CYAN; color: @ON_ACCENT; }
+
 QPushButton#Link { text-align: left; padding: 11px 14px; border-radius: @R_LG; background: @SURFACE2; font-size: 13px; }
 QPushButton#Link:hover { border-color: @PINK; background: @LINK_HOVER; }
 
@@ -1816,6 +1945,8 @@ QPushButton#Lang:checked { color: @ON_ACCENT; border: 1px solid transparent;
 QPushButton#ThemeCard { text-align: left; padding: 0; border-radius: @R_LG; background: @SURFACE2; border: 1px solid @BORDER; }
 QPushButton#ThemeCard:hover { border-color: @BORDER_STRONG; }
 QPushButton#ThemeCard:checked { border: 2px solid @CYAN; background: @SURFACE; }
+QPushButton#ThemeCard:focus { border: 2px solid @TEXT; }
+QPushButton#ThemeCard:checked:focus { border: 2px solid @CYAN; }
 QPushButton#ThemeCard QLabel { background: transparent; }
 
 QPushButton#Card { text-align: left; padding: 0; border-radius: @R_PANEL; background: @SURFACE; }
@@ -1831,19 +1962,22 @@ QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QLineEdit:hover { border-
 QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus { border-color: @CYAN; }
 QComboBox { combobox-popup: 0; }
 QComboBox::drop-down { border: none; width: 26px; }
+QLabel#PresetArrow { color: @CYAN; font-size: 17px; background: transparent; }
 QComboBox#CellCombo { padding: 3px 8px; min-height: 0; border-radius: @R_IN; }
 #CellHolder { background: transparent; }
 QPushButton#Collapse { text-align: left; background: transparent; border: none; padding: 0;
     color: @CYAN; font-size: 14px; font-weight: 700; }
-QPushButton#Collapse:hover { color: @TEXT; }
+QPushButton#Collapse:hover, QPushButton#Collapse:focus { color: @TEXT; }
+QWidget#WorkflowSection { background: transparent; }
 QComboBox QAbstractItemView { background: @SURFACE2; border: 1px solid @BORDER; outline: 0; padding: 4px;
     selection-background-color: @SEL_MID; selection-color: @TEXT; }
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0; border: none; }
 
-QCheckBox { spacing: 10px; background: transparent; }
-QCheckBox::indicator, QTreeWidget::indicator { width: 18px; height: 18px; border-radius: @R_SM; border: 1px solid @BORDER_STRONG; background: @SURFACE2; }
-QCheckBox::indicator:hover, QTreeWidget::indicator:hover { border-color: @CYAN; }
-QCheckBox::indicator:checked, QTreeWidget::indicator:checked { border: none;
+QCheckBox { spacing: 10px; padding-right: 10px; background: transparent; }
+QCheckBox::indicator, QTreeWidget::indicator, QListWidget::indicator { width: 18px; height: 18px; border-radius: @R_SM; border: 1px solid @BORDER_STRONG; background: @SURFACE2; }
+QCheckBox::indicator:hover, QTreeWidget::indicator:hover, QListWidget::indicator:hover { border-color: @CYAN; }
+/* Qt caches the size hint across toggles. Keep the same outer indicator box. */
+QCheckBox::indicator:checked, QTreeWidget::indicator:checked, QListWidget::indicator:checked { border: 1px solid transparent; background-clip: border; image: url(ndmarks:@MARK.svg);
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @CYAN, stop:1 @PINK); }
 
 QRadioButton { spacing: 10px; background: transparent; }
@@ -1865,9 +1999,10 @@ QTreeWidget::item, QTableWidget::item { padding: 6px 4px; }
 QTreeWidget::item:selected, QTableWidget::item:selected { background: @SEL_SOFT; color: @TEXT; }
 QHeaderView { background: transparent; border: none; }
 QHeaderView::section { background: @SURFACE2; color: @MUTED; border: none; padding: 8px; font-weight: 700; }
+QHeaderView::section:horizontal { border-right: 1px solid @BORDER_STRONG; }
 QHeaderView::section:horizontal:first { border-top-left-radius: @R_LG; }
-QHeaderView::section:horizontal:last { border-top-right-radius: @R_LG; }
-QHeaderView::section:horizontal:only-one { border-top-left-radius: @R_LG; border-top-right-radius: @R_LG; }
+QHeaderView::section:horizontal:last { border-right: none; border-top-right-radius: @R_LG; }
+QHeaderView::section:horizontal:only-one { border-right: none; border-top-left-radius: @R_LG; border-top-right-radius: @R_LG; }
 QHeaderView[ndFilled="true"]::section:horizontal:last { border-top-right-radius: 0px; }
 QHeaderView[ndFilled="true"]::section:horizontal:only-one { border-top-right-radius: 0px; }
 #HeaderFiller { background: @SURFACE2; border-top-right-radius: @R_LG; }
@@ -1883,7 +2018,16 @@ QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
 QScrollBar::handle:horizontal { background: @BORDER; border-radius: 4px; min-width: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QTabWidget#PackageTabs::pane { border: none; }
+QTabWidget#PackageTabs QTabBar::tab { color: @MUTED; background: transparent; font-weight: 600;
+    padding: 9px 15px; border-bottom: 2px solid @BORDER; }
+QTabWidget#PackageTabs QTabBar::tab:hover { color: @CYAN; background: @SURFACE2; }
+QTabWidget#PackageTabs QTabBar::tab:selected { color: @CYAN; border-bottom-color: @CYAN; }
 QSplitter::handle { background: @BG; }
+QFrame#HeightGrip, QSplitter#ReportSplit::handle { background: transparent; border: none; }
+#PostCommandsBody > QFrame#HeightGrip { background: @SURFACE; }
+QFrame#ReportGrip { background: @MUTED; border: none; border-radius: 1px; }
+QFrame#HeightGrip:hover > QFrame#ReportGrip, QSplitterHandle:hover > QFrame#ReportGrip { background: @CYAN; }
 QMessageBox, QInputDialog { background: @SURFACE; }
 QMenu { background: @SURFACE2; border: 1px solid @BORDER; padding: 6px; }
 QMenu::item { padding: 8px 22px 8px 14px; border-radius: @R_SM; }
@@ -1893,8 +2037,42 @@ QMenu::separator { height: 1px; background: @BORDER; margin: 6px 8px; }
 """
 
 
+class LauncherStyle(QProxyStyle):
+    """Keep page scrolling independent of closed combos and numeric fields."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def polish(self, target):
+        result = super().polish(target)
+        if isinstance(target, (QSpinBox, QDoubleSpinBox)):
+            target.installEventFilter(self)
+        return result
+
+    def unpolish(self, target):
+        if isinstance(target, (QSpinBox, QDoubleSpinBox)):
+            target.removeEventFilter(self)
+        return super().unpolish(target)
+
+    def eventFilter(self, target, event):
+        if event.type() == QEvent.Type.Wheel and isinstance(target, (QSpinBox, QDoubleSpinBox)):
+            # Leave delivery to Qt so the nearest scroll area handles it once.
+            event.ignore()
+            return True
+        return super().eventFilter(target, event)
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        # Includes combos created internally by Qt (e.g. QInputDialog).
+        # The open popup scrolls via its own item view.
+        if hint == QStyle.StyleHint.SH_ComboBox_AllowWheelScrolling:
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
+
+
 def build_qss():
-    s = QSS
+    from PySide6.QtCore import QDir
+    QDir.setSearchPaths("ndmarks", [str(brand_dir() / "marks")])
+    s = QSS.replace("@MARK",get_theme())
     for k in sorted(C, key=len, reverse=True):
         if isinstance(C[k], str):
             s = s.replace("@" + k, C[k])
@@ -2028,6 +2206,21 @@ def draw_icon(kind, size=20, color=None, gradient=False) -> QPixmap:
         poly((9, 4), (4, 4), (4, 16), (16, 16), (16, 11), close=False)
         p.drawLine(P(10, 10), P(16.5, 3.5))
         poly((12, 3.5), (16.5, 3.5), (16.5, 8), close=False)
+    elif kind == "drive":
+        p.drawRoundedRect(QRectF(2*u, 10*u, 16*u, 6*u), 1.6*u, 1.6*u)
+        poly((2.3, 11), (5, 4.2), (15, 4.2), (17.7, 11), close=False)
+        p.drawLine(P(5, 13), P(6.5, 13))
+        p.drawPoint(P(14.5, 13))
+    elif kind == "bell":
+        path = QPainterPath(P(3, 14))
+        path.cubicTo(P(6, 11), P(2, 3), P(10, 3))
+        path.cubicTo(P(18, 3), P(14, 11), P(17, 14))
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(P(9, 17), P(11, 17))
+    elif kind == "close":
+        p.drawLine(P(5, 5), P(15, 15))
+        p.drawLine(P(5, 15), P(15, 5))
     elif kind == "settings":
         c = P(10, 10)
         p.drawEllipse(c, 2.4 * u, 2.4 * u)
@@ -2176,6 +2369,11 @@ class Console(QPlainTextEdit):
         low = line.lower()
         if line.startswith("[ND]"):
             return C["PINK"]
+        # Asset seeder summaries include successful counters such as hash_failed=0.
+        if "[info]" in low:
+            low = re.sub(r"\b(?:\w+_)?(?:failed|errors?|exceptions?|permission_denied)(?:_count)?\s*=\s*0+(?=$|[\s,;)])", "", low)
+            if re.search(r"\bpermission_denied\s*=\s*[1-9]",low):
+                return C["RED"]
         if "traceback" in low or "error" in low or "exception" in low or "failed" in low or "cannot import" in low:
             return C["RED"]
         if "warning" in low or "warn:" in low or "deprecat" in low:
@@ -2215,7 +2413,8 @@ class Console(QPlainTextEdit):
             m = PROGRESS_RE.search(ln)
             if m and source == "comfy":
                 self.progress.emit(int(m.group(1)), ln.strip())
-            self.append_line(ln)
+            if source != "comfy" or not ln.startswith("ND_CONTROL "):
+                self.append_line(ln)
             self.line_received.emit(ln, source)
         # QProcess may split a tqdm line after its carriage return. Inspect the
         # accumulated tail on every read, not only chunks containing a new CR.
@@ -2228,6 +2427,10 @@ class Console(QPlainTextEdit):
         if m and source == "comfy":
             self.progress.emit(int(m.group(1)), tail.strip())
         self._buf[source] = rest
+
+    def reset_stream(self, source):
+        """Discard an unfinished line when the process generating it changes."""
+        self._buf.pop(source, None)
 
     def clear_all(self):
         self.clear()
@@ -2292,6 +2495,16 @@ class TaskRunner(QObject):
         a = [str(x) for x in args]
         return "-m" in a and a[a.index("-m") + 1:a.index("-m") + 2] == ["pip"]
 
+    def _checked(self, step, ok, error):
+        if self._pending_step is not None:
+            if ok and error is None:
+                self.steps[:0] = step["commands"]
+            else:
+                self.errors += 1
+                step["refused"]()
+        self._pending_step = None
+        QTimer.singleShot(0, self._next)
+
     def _next(self):
         self.cur = None
         if not self.steps:
@@ -2300,6 +2513,13 @@ class TaskRunner(QObject):
             self.finished.emit(self.title, self.errors)
             return
         st = self.steps.pop(0)
+        if isinstance(st, dict) and "preflight" in st:
+            self._pending_step = st
+            if not hasattr(self, "_checks"):
+                self._checks = _Bridge()
+                self._checks.done.connect(self._checked)
+            run_in_thread(self._checks, st, st["preflight"])
+            return
         if callable(st):
             try:
                 more = st()
@@ -2421,9 +2641,17 @@ class TaskRunner(QObject):
             prog, args = str(step[1]), [str(a) for a in step[2]]
         except Exception:
             return
-        if Path(prog).stem.lower() != "git" or not args or args[0] != "clone":
+        if Path(prog).stem.lower() != "git" or not args or "clone" not in args:
             return
         dest = Path(args[-1])
+        if not dest.exists():
+            return
+        try:
+            if dest.parent != Path(step[3]) or nodes.linked(dest.parent):
+                return
+            nodes.inspect_tree(dest)
+        except (OSError, ValueError):
+            return
 
         def unlock(func, path, _exc):
             os.chmod(path, stat.S_IWRITE)
@@ -2482,12 +2710,50 @@ class TaskRunner(QObject):
             QTimer.singleShot(0, self._next)
 
     def kill(self, wait_ms=0):
+        self._pending_step = None
         self.steps = []
         if self.proc and self.proc.state() != QProcess.NotRunning:
             self._killed = True
             self._kill_tree(self.proc)
             if wait_ms:  # пока процесс жив, Windows не даёт удалить открытые им файлы
                 self.proc.waitForFinished(wait_ms)
+
+
+def acquire_build(build_id):
+    """Keep the segment alive for the entire operation, including across launchers."""
+    lease = QSharedMemory("ND_ComfyUI_" + build_id)
+    if not lease.create(1):
+        return None
+    return lease.detach
+
+
+class MaintenanceRunner(TaskRunner):
+    """Reserve the build for the whole sequence, including pip and install.py."""
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.job = None
+        self.finished.connect(self._release_job)
+
+    def run(self, title, steps, *, operation=ops.INSTALL):
+        service = self.window.operations
+        job = service.begin_maintenance(service.owner, operation, ops.Request(service.target))
+        if not job.job_id:
+            self.window.console.system(tr('Дождись окончания текущей операции.'), error=True)
+            return False
+        self.job = job
+        try:
+            if super().run(title, steps):
+                return True
+        except Exception:
+            self._release_job(title, 1)
+            raise
+        self._release_job(title, 1)
+        return False
+
+    def _release_job(self, _title, errors):
+        self.window.operations.finish(self.job, failed=bool(errors))
+        self.job = None
 
 
 class TaskActivityBar(QFrame):
@@ -2673,29 +2939,6 @@ class NeonSwitch(QAbstractButton):
             p.fillRect(self.rect(), QColor(0, 0, 0, 90))
 
 
-def fill_header_over_scrollbar(tree):
-    """Полоса прокрутки таблицы начинается под заголовком: над ней — продолжение заголовка того же цвета.
-    Пока полоса видна, правый угол скругляет заглушка, а не последняя колонка заголовка."""
-    header = tree.header()
-    filler = QFrame()   # у простого QWidget таблица стилей не скругляет углы
-    filler.setObjectName("HeaderFiller")
-    filler.setFixedHeight(max(1, header.sizeHint().height()))
-    tree.addScrollBarWidget(filler, Qt.AlignTop)
-    bar = tree.verticalScrollBar()
-
-    def sync(*_):
-        filler.setFixedHeight(max(1, header.height() or header.sizeHint().height()))
-        shown = bar.maximum() > 0
-        if header.property("ndFilled") != shown:
-            header.setProperty("ndFilled", shown)
-            header.style().unpolish(header)
-            header.style().polish(header)
-            header.viewport().update()
-    bar.rangeChanged.connect(sync)
-    header.geometriesChanged.connect(sync)
-    sync()
-
-
 class NoWheelComboBox(QComboBox):
     """Значение меняется только через раскрытый список: колесо мыши над полем прокручивает страницу,
     а не переключает пункт. Сам раскрытый список прокручивается как обычно."""
@@ -2780,6 +3023,7 @@ class GpuMonitor(QFrame):
         lay.addWidget(self.bar)
         lay.addWidget(self.info)
         self.smi = shutil.which("nvidia-smi")
+        self.measurements = ()
         self.proc = QProcess(self)
         self.proc.finished.connect(self._done)
         if not self.smi:
@@ -2799,6 +3043,13 @@ class GpuMonitor(QFrame):
 
     def _done(self, *_):
         out = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").strip().splitlines()
+        rows = []
+        for line in out:
+            fields = [part.strip() for part in line.split(",")]
+            if len(fields) == 5 and fields[1].isdigit() and fields[2].isdigit():
+                rows.append((time.time(), fields[0], int(fields[1]), int(fields[2]),
+                             *(int(v) if v.isdigit() else None for v in fields[3:])))
+        self.measurements = tuple(rows)
         if not out:
             return
         try:
@@ -2847,7 +3098,9 @@ class ThemeCard(QPushButton):
         self.setObjectName("ThemeCard")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(86)
+        self.setAccessibleName(tr(theme["name"]))
+        self.setAccessibleDescription(tr(theme["desc"]))
+        self.setMinimumHeight(90)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
@@ -2859,7 +3112,8 @@ class ThemeCard(QPushButton):
         col.setSpacing(2)
         t = QLabel(tr(theme["name"]))
         t.setObjectName("CardTitle")
-        d = QLabel(tr(theme["desc"]))
+        self.title = t
+        d = self.description = QLabel(tr(theme["desc"]))
         d.setObjectName("CardPath")
         d.setWordWrap(True)
         col.addStretch()
@@ -2870,6 +3124,47 @@ class ThemeCard(QPushButton):
         lay.addLayout(col, 1)
         for w in (sw, t, d):
             w.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+
+class ThemeGrid(QWidget):
+    """Keep translated captions readable without forcing a wider settings page."""
+    gap = 10
+
+    def __init__(self, cards):
+        super().__init__()
+        self.cards = list(cards)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(self.gap)
+        self.grid.setSizeConstraint(QGridLayout.SetNoConstraint)
+        self.cols = 0
+        self.reflow(600)
+
+    def minimumSizeHint(self):
+        return QSize(0, self.minimumHeight())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow(event.size().width())
+
+    def reflow(self, width):
+        minimum = max(312, max(c.title.sizeHint().width() for c in self.cards) + 164)
+        cols = max(1, min(3, (width + self.gap) // (minimum + self.gap)))
+        if self.cols != cols:
+            for card in self.cards:
+                self.grid.removeWidget(card)
+            for i, card in enumerate(self.cards):
+                self.grid.addWidget(card, i // cols, i % cols)
+            for i in range(3):
+                self.grid.setColumnStretch(i, int(i < cols))
+            self.cols = cols
+        available = max(1, (width + self.gap) // cols - self.gap - 156)
+        height = max(90, max(c.title.sizeHint().height() + c.description.heightForWidth(available) + 34
+                             for c in self.cards))
+        for card in self.cards:
+            card.setFixedHeight(height)
+        rows = (len(self.cards) + cols - 1) // cols
+        self.setFixedHeight(rows * height + (rows - 1) * self.gap)
 
 
 class Card(QPushButton):
@@ -2970,6 +3265,41 @@ class WfDropZone(QFrame):
 
 # ───────────────────── установка воркфлоу «под ключ» ─────────────────────
 
+class WorkflowCard(QTextBrowser):
+    """Keep the disclosure inline and leave ordinary link handling to Qt."""
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("WfView")
+        self.setOpenExternalLinks(True)
+        self._classes = ""
+
+    def set_entry(self, header, classes="", details=""):
+        self._header, self._classes, self._details = header, classes, details
+        self._expanded = False
+        self._render()
+
+    def _render(self):
+        section = ""
+        if self._classes:
+            label = workflow_heading(tr("Классы графа"), self._expanded)
+            section = (f'<h3><a href="#nd-workflow-classes" style="color:{C["CYAN"]};'
+                       f'text-decoration:none;">{html.escape(label)}</a></h3>')
+            if self._expanded:
+                section += self._classes
+        self.setHtml(self._header + section + self._details)
+
+    def doSetSource(self, url, resource_type=QTextDocument.UnknownResource):
+        if url.toString() != "#nd-workflow-classes" or not self._classes:
+            return super().doSetSource(url, resource_type)
+        top = self.verticalScrollBar().value()
+        keyboard = self.textCursor().hasSelection()
+        self._expanded = not self._expanded
+        self._render()
+        if keyboard:
+            self.focusNextPrevChild(True)
+        self.verticalScrollBar().setValue(top)
+
+
 class WorkflowInstallDialog(QDialog):
     """Показывает, что нужно воркфлоу (файлы, ноды, модели), даёт поправить решения и запускает установку.
     Разбор и поиск репозиториев — в nd_wfinstall.py; ноды ставятся через общий TaskRunner лаунчера."""
@@ -3040,6 +3370,8 @@ class WorkflowInstallDialog(QDialog):
     def _start_analysis(self):
         cn = self.win.comfy / "custom_nodes"
         items = [w["data"] for w in self.bundle.workflows if not w["api"]]
+        snap = self.win.api.snapshot()
+        graphs = [w["data"] for w in self.bundle.workflows]
         state = {"fails": 0, "manager": None}
 
         def registry(cnr):
@@ -3057,15 +3389,12 @@ class WorkflowInstallDialog(QDialog):
         def work():
             installed = wfi.scan_installed(cn)
             analyses = [wfi.analyze_workflow(d, installed, registry, manager) for d in items]
-            models = []
-            seen = set()
-            for d in items:
-                for m in wfi.collect_models(d):
-                    k = (m["name"].lower(), (m["folder"] or "").lower())
-                    if k not in seen:
-                        seen.add(k)
-                        models.append(m)
-            return wfi.merge_analyses(analyses), models
+            catalog, deps = nd_inspection.context(snap)
+            models = resolution.installation_rows(graphs,objects=deps.objects if deps else None)
+            for model in models:
+                model["resolution"] = catalog.lookup(model)
+            classes = [row for graph in graphs for row in deps.check(graph)] if deps else []
+            return wfi.merge_analyses(analyses), models, classes
         run_in_thread(self.win._bridge, ("wf_analyze", id(self)), work)
 
     def _on_analyzed(self, result, error):
@@ -3074,17 +3403,32 @@ class WorkflowInstallDialog(QDialog):
         if error is not None:
             self.lbl_warn.setText(f'<span style="color:{C["RED"]}">' + html.escape(tr("Не удалось разобрать воркфлоу: {0}", error)) + "</span>")
             return
-        self.analysis, self.models = result
+        self.analysis, self.models, classes = result
         self.scroll.setVisible(True)
         self._build_files()
         self._build_nodes()
+        if classes:
+            panel_layout = self._section(tr("Классы графа"), expanded=False)
+            detail = muted(render_classes(classes), True)
+            detail.setTextFormat(Qt.RichText)
+            panel_layout.addWidget(detail)
         self._build_models()
+        self.body_lay.addStretch(1)
         self.btn_go.setEnabled(True)
         self._update_warning()
 
     # ── секции ──
-    def _section(self, title, note=None):
-        pnl, pl = panel(title)
+    def _section(self, title, note=None, *, expanded=None):
+        pnl, pl = panel(title if expanded is None else None)
+        if expanded is not None:
+            content = QWidget()
+            content.setObjectName("WorkflowSection")
+            pl.addWidget(WorkflowSectionButton(title, content, expanded))
+            pl.addWidget(content)
+            inner = QVBoxLayout(content)
+            inner.setContentsMargins(0, 0, 0, 0)
+            inner.setSpacing(pl.spacing())
+            pl = inner
         if note:
             pl.addWidget(muted(note))
         self.body_lay.addWidget(pnl)
@@ -3095,8 +3439,7 @@ class WorkflowInstallDialog(QDialog):
         t.setHeaderLabels(headers)
         t.setRootIsDecorated(False)
         t.setAlternatingRowColors(True)
-        t.setMinimumHeight(height)
-        t.setMaximumHeight(height)
+        t.setFixedHeight(height)
         t.setSelectionMode(QAbstractItemView.NoSelection)
         return t
 
@@ -3113,10 +3456,8 @@ class WorkflowInstallDialog(QDialog):
         pl = self._section(tr("Что будет добавлено"))
         n_rows = len(self.bundle.workflows) + len(self.bundle.prompts)
         self.tree_files = self._tree([tr("Файл"), tr("Куда"), tr("Если файл уже есть")], min(56 + 44 * max(1, n_rows), 260))
-        self.tree_files.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree_files.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.tree_files.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        pl.addWidget(self.tree_files)
+        columns(self.win, self.tree_files, "workflow.files", [180, 235, 210])
+        adjustable(self.win, pl, "workflow.files", self.tree_files)
         self.cb_prompts_root = None
         if self.bundle.prompts:
             row = QHBoxLayout()
@@ -3159,16 +3500,11 @@ class WorkflowInstallDialog(QDialog):
         pk = self.analysis["packages"]
         extra = self.analysis["extra_notes"]
         unknown = self.analysis["unknown_types"]
-        pl = self._section(tr("Кастом-ноды"), tr("Ноды запускают чужой код при установке (requirements.txt, install.py). Проверь список репозиториев перед установкой."))
+        pl = self._section(tr("Кастом-ноды"), tr("Ноды запускают чужой код при установке (requirements.txt, install.py). Проверь список репозиториев перед установкой."), expanded=True)
         rows = len(pk) + len(extra) + (1 if unknown else 0)
         self.tree_nodes = self._tree([tr("Репозиторий"), tr("Откуда узнали"), tr("Версия"), tr("Состояние")], min(60 + 34 * max(1, rows), 520))
-        h = self.tree_nodes.header()
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.Fixed)   # в колонке стоят выпадающие списки: по содержимому ширина не считается
-        h.resizeSection(2, 230)
-        h.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        pl.addWidget(self.tree_nodes)
+        columns(self.win, self.tree_nodes, "workflow.nodes", [230, 160, 230, 190])
+        adjustable(self.win, pl, "workflow.nodes", self.tree_nodes)
         vrow = QHBoxLayout()
         vrow.addWidget(muted(tr("Версия для отмеченных нод:"), False))
         vrow.addWidget(button(tr("Из воркфлоу"), lambda: self._set_versions("pinned")))
@@ -3177,7 +3513,7 @@ class WorkflowInstallDialog(QDialog):
         pl.addLayout(vrow)
         self.pkg_rows = []
         for p in pk:
-            self._add_pkg_row(p, optional=False)
+            self._add_pkg_row(p, optional=p.get("source")=="заметка")
         for e in extra:
             self._add_pkg_row(dict(name=e["name"], repo=e["repo"], clone=e["clone"], page=e["page"], source=tr("заметка"),
                                    ver=None, ver_kind=None, status="installed" if e["installed"] else "install",
@@ -3340,40 +3676,259 @@ class WorkflowInstallDialog(QDialog):
             pl.addWidget(muted(tr("Ссылок на модели в воркфлоу не нашлось.")))
             self.chk_models = None
             return
-        self.tree_models = self._tree([tr("Модель"), tr("Папка"), tr("Состояние")], min(60 + 30 * len(self.models), 380))
-        h = self.tree_models.header()
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        pl.addWidget(self.tree_models)
+        pl.addWidget(muted(model_counts([(m,m["resolution"]) for m in self.models])))
+        toolbar = QHBoxLayout()
+        for title, mode in ((tr("Все отсутствующие"), "missing"), (tr("Только активные"), "active"),
+                            (tr("Снять выделение"), "none")):
+            toolbar.addWidget(button(title, lambda checked=False, k=mode: self._mark_models(k)))
+        toolbar.addStretch()
+        self.source_button = button(tr("Источник и папка…"), self._edit_source)
+        toolbar.addWidget(self.source_button)
+        pl.addLayout(toolbar)
+        tree = self.tree_models = self._tree([tr("Модель"), tr("Папка"), tr("Роль"),
+                        tr("Состояние"), tr("Источник и поле")], min(60 + 30 * len(self.models), 380))
+        tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        columns(self.win, tree, "workflow.models.v2", [210, 110, 145, 140, 225])
+        adjustable(self.win, pl, "workflow.models", tree)
+        offered = set()
         for m in self.models:
-            item = QTreeWidgetItem([m["name"], m["folder"] or "—", ""])
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            have = (not m["manual"]) and bool(m["folder"]) and self.win._model_exists(m["folder"], m["name"])
-            if m["manual"]:
-                item.setText(2, tr("скачать вручную"))
-                item.setForeground(2, QColor(C["MUTED"]))
-                item.setToolTip(0, m["url"] or "")
-                item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-            elif not m["folder"]:
-                item.setText(2, tr("папка неизвестна"))
-                item.setForeground(2, QColor(C["YELLOW"]))
-                item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
-            elif have:
-                item.setText(2, tr("уже есть"))
-                item.setForeground(2, QColor(C["GREEN"]))
-                item.setCheckState(0, Qt.Unchecked)
-            else:
-                item.setText(2, tr("скачать"))
-                item.setForeground(2, QColor(C["CYAN"]))
-                item.setCheckState(0, Qt.Checked)
-            self.tree_models.addTopLevelItem(item)
-            self.model_rows.append((item, m, have))
-        self.chk_models = QCheckBox(tr("Отправить недостающие модели в «Загрузку моделей»"))
-        self.chk_models.setToolTip(tr("Выбор запоминается для всех воркфлоу."))
+            state = m["resolution"]
+            item = QTreeWidgetItem()
+            self.model_rows.append((item, m, state["status"] != "missing"))
+            tree.addTopLevelItem(item)
+            default = resolution.can_offer(m, state)
+            if default:
+                url = wf_downloads.selected(m)["url"]
+                default = url not in offered
+                offered.add(url)
+            self._paint_model(item, m, default)
+        self.source_hint = muted("")
+        self.source_hint.setTextFormat(Qt.PlainText)
+        self.source_hint.setWordWrap(True)
+        pl.addWidget(self.source_hint)
+        self.chk_models = QCheckBox(tr("При установке также отправить выбранные модели"))
         self.chk_models.setChecked(bool(self.win.cfg.get("wf_send_models", True)))
-        pl.addWidget(self.chk_models)
-        pl.addWidget(muted(tr("Файлы с Civitai и страницы моделей лаунчер скачать сам не может — они помечены «скачать вручную».")))
+        self.send_button = button(tr("Отправить выбранные в загрузки"), self._send_selected, "Accent")
+        self.send_button.setToolTip(tr("Без установки воркфлоу и нод"))
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.chk_models)
+        bottom.addStretch()
+        bottom.addWidget(self.send_button)
+        pl.addLayout(bottom)
+        tree.currentItemChanged.connect(self._model_selection)
+        tree.itemDoubleClicked.connect(lambda *_: self._edit_source())
+        tree.itemChanged.connect(self._model_selection)
+        tree.setCurrentItem(tree.topLevelItem(0))
+        self._model_selection()
+
+    def _model_hint(self, row):
+        code = wf_downloads.reason(row, row["resolution"])
+        return {
+            "sent": tr("Уже отправлено"),
+            "target": tr("Укажи папку и имя файла"),
+            "pending": tr("Перезапусти ComfyUI для применения путей"),
+            "destination": tr("Каталог недоступен. Выбери другую папку."),
+            "existing": tr("Проверь найденный файл и выбери папку для повторной загрузки"),
+            "url": tr("Указать ссылку…"),
+            "page": tr("Открой страницу модели и укажи прямую ссылку"),
+            "choose": tr("Выбери источник"),
+            "rename": tr("Имена различаются. Проверь ссылку и имя файла."),
+        }.get(code, tr("Можно выбрать вручную"))
+
+    def _paint_model(self, item, row, checked):
+        state = row["resolution"]
+        why = model_origins(row)
+        allowed = not wf_downloads.reason(row, state)
+        status = tr("Страница модели") if row.get("manual") and not row.get("_chosen") else model_status(state)
+        hint = self._model_hint(row)
+        if row.get("_sent"):
+            status = hint
+        elif not allowed:
+            status += " · " + hint
+        texts = [row["name"], row["folder"] or "—", model_role(row), status, why[0]]
+        for i, text in enumerate(texts):
+            item.setText(i, text)
+            item.setToolTip(i, "<qt>"+html.escape(text)+"</qt>")
+        item.setToolTip(4, "\n".join(why))
+        item.setForeground(3, QColor(C["GREEN" if state["status"]=="found" or row.get("_sent") else
+                           "MUTED" if row["role"] not in wf_downloads.ACTIVE and not row["profile_required"]
+                           else "RED" if state["status"]=="missing" else "YELLOW"]))
+        if allowed:
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
+        else:
+            item.setData(0, Qt.CheckStateRole, None)
+            item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+
+    def _checked_models(self):
+        return [(item,m) for item,m,_ in self.model_rows if item.checkState(0)==Qt.Checked
+                and not wf_downloads.reason(m,m["resolution"])]
+
+    def _model_selection(self, *_):
+        current = self.tree_models.indexOfTopLevelItem(self.tree_models.currentItem())
+        row = self.models[current] if current >= 0 else None
+        self.source_button.setEnabled(bool(row and not row.get("_sent")))
+        count = len(self._checked_models())
+        self.send_button.setEnabled(count > 0)
+        self.chk_models.setEnabled(any(not wf_downloads.reason(m,m["resolution"]) for m in self.models))
+        text = tr("Выбрано файлов · {0}", count)
+        if row:
+            text += "    ·    " + self._model_hint(row)
+            text += "    ·    " + tr("Источников · {0}", len(wf_downloads.options(row)))
+        self.source_hint.setText(text)
+
+    def _mark_models(self, mode):
+        tree = self.tree_models
+        previous = tree.blockSignals(True)
+        try:
+            # Bulk selection prefers the loader's relative path over a note
+            # alias. A user can still deliberately select two destinations.
+            seen = {m["_sent"] for m in self.models if m.get("_sent")}
+            for item,m,_ in self.model_rows:
+                if not wf_downloads.reason(m,m["resolution"]):
+                    url = wf_downloads.selected(m)["url"]
+                    on = (mode != "none" and url not in seen and m["resolution"]["status"]=="missing"
+                          and (mode=="missing" or m["role"] in wf_downloads.ACTIVE))
+                    if on:
+                        seen.add(url)
+                    item.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+        finally:
+            tree.blockSignals(previous)
+        self._model_selection()
+
+    def _send_selected(self):
+        pairs = self._checked_models()
+        if not pairs:
+            return
+        self.send_button.setEnabled(False)
+        try:
+            if self.win._queue_workflow_models([wf_downloads.prepare(m) for _,m in pairs]):
+                for item, row in pairs:
+                    row["_sent"] = wf_downloads.selected(row)["url"]
+                    self._paint_model(item, row, False)
+        finally:
+            self._model_selection()
+
+    def _edit_source(self):
+        idx = self.tree_models.indexOfTopLevelItem(self.tree_models.currentItem())
+        if idx < 0:
+            return
+        item, row, _ = self.model_rows[idx]
+        if row.get("_sent"):
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("Источник и папка…"))
+        dlg.resize(min(720, self.width()-40), 380)
+        layout = QVBoxLayout(dlg)
+        hint = muted(self._model_hint(row))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        sources = QComboBox()
+        sources.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        urls = wf_downloads.options(row)
+        for s in urls:
+            size = str(s["size"]) if "size" in s else "—"
+            text = f'{s["node"]} · {s["field"]} · {size} · {s["url"]}'
+            sources.addItem(text)
+            sources.setItemData(sources.count()-1, text+"\nSHA-256 · "+s.get("sha256","—"), Qt.ToolTipRole)
+        sources.addItem(tr("Указать ссылку…"))
+        layout.addWidget(sources)
+        link = QLineEdit()
+        link.setPlaceholderText(tr("Прямая ссылка HTTPS на файл модели"))
+        layout.addWidget(link)
+        open_page = button(tr("Открыть источник"))
+        layout.addWidget(open_page)
+        details = muted("")
+        details.setWordWrap(True)
+        details.setTextFormat(Qt.PlainText)
+        layout.addWidget(details)
+        folder, destination = QComboBox(), QComboBox()
+        folder.addItems(list(wf_downloads.FOLDERS))
+        folder.setCurrentIndex(folder.findText(row["folder"] or ""))
+        destination.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        name = QLineEdit(row["name"] if row["name"].lower().endswith(wfi.MODEL_EXT) else "")
+        layout.addWidget(QLabel(tr("Имя файла")))
+        layout.addWidget(name)
+        layout.addWidget(QLabel(tr("Папка")))
+        layout.addWidget(folder)
+        layout.addWidget(destination)
+        replace = QCheckBox(tr("Разрешить замену найденного файла после подтверждения"))
+        replace.setChecked(bool(row.get("_replace")))
+        layout.addWidget(replace)
+
+        def fill_paths():
+            destination.clear()
+            destination.addItem(tr("Автоматически"), None)
+            kind = folder.currentText()
+            if not kind:
+                return
+            paths = [self.win.comfy/"models"/kind]
+            for group in getattr(self.win,"dl_roots",[]):
+                paths.extend(Path(p) for k,p in group["folders"] if modelpaths.canonical(k)==modelpaths.canonical(kind))
+            paths.extend(Path(p) for p in self.win.cfg.get("dl_custom_folders",[]) if p)
+            for path in dict.fromkeys(paths):
+                destination.addItem(str(path), str(path))
+            if row.get("_destination"):
+                destination.setCurrentIndex(max(0,destination.findData(str(row["_destination"]))))
+
+        def choose(index):
+            s = urls[index] if 0 <= index < len(urls) else {}
+            link.setText(s.get("url",""))
+            details.setText("SHA-256 · "+s.get("sha256","—")+"  ·  "+(s.get("remote") or "—"))
+
+        def update_link():
+            result = wf_downloads.inspect_link(link.text())
+            open_page.setEnabled(bool(result))
+            if result and result[2] and not name.text():
+                name.setText(result[2])
+
+        def browse():
+            result = wf_downloads.inspect_link(link.text())
+            if result:
+                QDesktopServices.openUrl(QUrl(result[0]))
+
+        def apply():
+            result = wf_downloads.inspect_link(link.text())
+            value = name.text().strip()
+            target = dict(row, name=value, folder=folder.currentText(), _destination=destination.currentData(),
+                          _replace=replace.isChecked())
+            if not result or result[1] != "file" or not wf_downloads.valid_target(target):
+                QMessageBox.warning(dlg, APP_TITLE, tr("Проверь папку, имя файла и прямую ссылку Hugging Face, ModelScope или Civitai."))
+                return
+            selected = sources.currentIndex()
+            src = urls[selected] if 0 <= selected < len(urls) else {}
+            if src.get("url") != result[0]:
+                src = dict(origin="manual", field="URL", node="—", url=result[0], kind="file", remote=result[2])
+            if result[2] and Path(value).name.casefold() != result[2].casefold():
+                question = tr("Сохранить под другим именем?")+"\n"+result[2]+"\n→ "+value
+                if QMessageBox.question(dlg, APP_TITLE, question, QMessageBox.Yes|QMessageBox.No, QMessageBox.No)!=QMessageBox.Yes:
+                    return
+            target["_chosen"] = src
+            if wf_downloads.reason(target, target["resolution"]):
+                QMessageBox.warning(dlg, APP_TITLE, self._model_hint(target))
+                return
+            if src not in urls:
+                target["sources"] = row["sources"] + [src]
+            row.update(target)
+            self._paint_model(item, row, True)
+            self._model_selection()
+            dlg.accept()
+
+        folder.currentIndexChanged.connect(fill_paths)
+        sources.currentIndexChanged.connect(choose)
+        link.textChanged.connect(update_link)
+        link.textEdited.connect(lambda: details.setText(""))
+        open_page.clicked.connect(browse)
+        fill_paths()
+        sources.setCurrentIndex(urls.index(row["_chosen"]) if row.get("_chosen") in urls else 0)
+        choose(sources.currentIndex())
+        update_link()
+        bottom = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        bottom.button(QDialogButtonBox.Cancel).setText(tr("Отмена"))
+        bottom.accepted.connect(apply)
+        bottom.rejected.connect(dlg.reject)
+        layout.addWidget(bottom)
+        dlg.exec()
 
     def _update_warning(self):
         pass
@@ -3432,7 +3987,7 @@ class WorkflowInstallDialog(QDialog):
         if self.chk_models is not None:
             win._set_cfg("wf_send_models", self.chk_models.isChecked())
             if self.chk_models.isChecked():
-                models = [m for item, m, have in self.model_rows if item.checkState(0) == Qt.Checked]
+                models = [wf_downloads.prepare(m) for _,m in self._checked_models()]
         self.accept()
         win._run_workflow_install(targets, deps, models, repair)
 
@@ -3627,6 +4182,10 @@ class PlatformDialog(QDialog):
         if not self.prepared and self.chk_remember.isChecked():
             win._set_cfg("backend_extract", method)
         keys = [k for k, _ in self._step_keys()]
+        if "backup" in keys:
+            self._backup_args = win._confirm_backup_limit()
+            if self._backup_args is None:
+                return
         self._rebuild_steps()
         self.btn_start.setEnabled(False)
         self.btn_cancel.setText(tr("Отмена"))
@@ -3658,8 +4217,17 @@ class PlatformDialog(QDialog):
         for key in keys:
             stage(key)
             if key == "backup":
-                backup.create(root, win._backup_store(), label=tr("Перед переключением на {0}", self.meta["label"]), reason="platform",
-                              keep=int(win.cfg.get("backup_keep", 10)), progress=lambda f, t: job.update(frac=f, text=str(t)), cancel=cancel)
+                store, keep, expected = self._backup_args
+                try:
+                    point = backup.create(root, store, label=tr("Перед переключением на {0}", self.meta["label"]),
+                                          reason="platform", keep=keep, expected_prune=expected, cancel=cancel,
+                                          progress=lambda f, t: job.update(frac=f, text=str(t)))
+                except backup.BackupError as exc:
+                    raise penv_install.InstallError(win._backup_error(exc)) from exc
+                if not backup.complete(point):
+                    raise penv_install.InstallError(tr("Копия неполная. Операция остановлена, старые точки сохранены."))
+                if point.get("cleanup_deferred"):
+                    job["warnings"].append(tr("Очистка отложена. Проверь список точек и доступ к хранилищу."))
             elif key == "download":
                 def on_dl(line):
                     clean = ANSI_RE.sub("", line)
@@ -3789,7 +4357,6 @@ class MainWindow(QMainWindow):
         self._applying = False
         self._dark_applied = False
         self.ndesc = NDescIndex()
-        self._model_cache = {}
         self.src_comfy = None
         self._xfer_thread = None
         self._xfer_worker = None
@@ -3797,7 +4364,10 @@ class MainWindow(QMainWindow):
         self._tray_hint_shown = False
         self.tray = None
 
-        self.tasks = TaskRunner(self)
+        self.operations = ops.Operations(self.root, launch=self._launch_comfy,
+                                         busy=self._operation_busy, acquire=acquire_build)
+        self._runtime_job = None
+        self.tasks = MaintenanceRunner(self)
         self.dl_tasks = TaskRunner(self)   # загрузки моделей идут отдельно и не мешают запуску ComfyUI
         self.model_info = None
         self.dl_queue = []
@@ -3822,6 +4392,9 @@ class MainWindow(QMainWindow):
         self.resize(1240, 940)  # точная высота подгоняется под вкладку «Запуск» при первом показе
         self.setMinimumSize(1000, 660)
 
+        self.api = ApiControl(self, CONFIG_PATH, VERSION, tr, panel, button, muted)
+        self.api.pending_changed.connect(self._tray_approvals)
+        self.disk_monitor = DiskMonitor(self)
         self._build_ui()
         self.tasks.output.connect(lambda s: self.console.feed(s, "task"))
         self.dl_tasks.output.connect(self._on_dl_output)
@@ -3843,10 +4416,12 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         if cli["profile"]:
             self.apply_profile(cli["profile"])
+        self.api.restore_listener()
         QTimer.singleShot(1000, self._check_launcher_update)
         QTimer.singleShot(500, self._start_browser_bridge)
         QTimer.singleShot(1200, self._platform_startup)
         QApplication.instance().aboutToQuit.connect(self._stop_browser_bridge)
+        QApplication.instance().aboutToQuit.connect(self.api.close)
 
     # ── paths ──
     @property
@@ -3881,6 +4456,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         outer.addWidget(self._build_header())
+        self.notices = NotificationBar(self, tr, draw_icon, C, get_lang())
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -3905,6 +4481,7 @@ class MainWindow(QMainWindow):
             self.page_index[key] = self.stack.addWidget(page)
         body.addWidget(self.stack, 1)
         outer.addLayout(body, 1)
+        outer.addWidget(self.notices)
         self._apply_focus_mode()
 
     def _fit_min_width(self):
@@ -3971,6 +4548,8 @@ class MainWindow(QMainWindow):
         i = self.page_index[key]
         self.nav_buttons[key].setChecked(True)
         self.stack.setCurrentIndex(i)
+        if key == "install":
+            self.packages.refresh()
         if key == "backups":
             self._refresh_backups()
         elif key == "modelpaths":
@@ -4191,8 +4770,16 @@ class MainWindow(QMainWindow):
                                               "в старых сборках с этим флагом ComfyUI может не запуститься."), option=False)
         self.chk_arg_legacy = self._check(tr("Классический интерфейс Manager  (--enable-manager-legacy-ui)"),
                                           tr("Привычное окно Manager вместо нового интерфейса."), option=False)
-        self.chk_arg_upload = self._check(tr("Загрузка файлов до 999 МБ  (--max-upload-size 999)"),
-                                          tr("Позволяет загружать в ComfyUI большие видео и картинки (по умолчанию лимит 100 МБ)."), option=False)
+        self.chk_arg_upload = self._check(tr("Лимит загрузки, МБ"),
+            tr("Выключите для лимита ComfyUI по умолчанию. Изменения действуют после перезапуска."), option=False)
+        self.spin_upload=QSpinBox()
+        self.spin_upload.setRange(1,1048576)
+        self.spin_upload.setValue(int(self.cfg.get("upload_mib",999)))
+        self.spin_upload.setMinimumWidth(self.spin_upload.fontMetrics().horizontalAdvance("8888888")+52)
+        self.spin_upload.setEnabled(bool(self.cfg.get("arg_upload",True)))
+        self.spin_upload.valueChanged.connect(self._on_misc_changed)
+        self.chk_arg_upload.toggled.connect(self.spin_upload.setEnabled)
+        self.upload_state=muted("")
         for chk, key in ((self.chk_arg_manager, "arg_manager"), (self.chk_arg_legacy, "arg_manager_legacy"),
                          (self.chk_arg_upload, "arg_upload")):
             chk.setChecked(bool(self.cfg.get(key, key != "arg_manager_legacy")))
@@ -4204,6 +4791,14 @@ class MainWindow(QMainWindow):
                 self.btn_manager_install.setToolTip(tr("Ставит встроенный ComfyUI-Manager (Extensions) и его зависимости из ComfyUI\\manager_requirements.txt."))
                 mrow.addWidget(self.btn_manager_install)
                 exl.addLayout(mrow)
+            elif chk is self.chk_arg_upload:
+                upload_row=QHBoxLayout()
+                upload_row.addWidget(chk)
+                upload_row.addWidget(self.spin_upload)
+                upload_row.addStretch()
+                exl.addLayout(upload_row)
+                self.upload_state.setWordWrap(True)
+                exl.addWidget(self.upload_state)
             else:
                 exl.addWidget(chk)
         self.chk_arg_legacy.setEnabled(self.chk_arg_manager.isChecked())
@@ -4289,21 +4884,17 @@ class MainWindow(QMainWindow):
         self.lbl_wf = muted("")
         lay.addWidget(self.lbl_wf)
 
-        split = QSplitter(Qt.Horizontal)
-        split.setHandleWidth(10)
         self.tree_wf = QTreeWidget()
         self.tree_wf.setHeaderLabels([tr('Воркфлоу')])
         self.tree_wf.setAlternatingRowColors(True)
         self.tree_wf.currentItemChanged.connect(lambda cur, _prev: self.show_workflow(cur))
         self.tree_wf.itemDoubleClicked.connect(lambda it, _c: it.data(0, Qt.UserRole) and reveal_in_explorer(Path(it.data(0, Qt.UserRole))))
-        split.addWidget(self.tree_wf)
+        columns(self, self.tree_wf, "workflows", [170])
 
         right, rl = panel()
         self.wf_desc_panel = right
         rl.setContentsMargins(20, 16, 20, 16)
-        self.wf_view = QTextBrowser()
-        self.wf_view.setObjectName("WfView")
-        self.wf_view.setOpenExternalLinks(True)
+        self.wf_view = WorkflowCard()
         pal = self.wf_view.palette()
         pal.setColor(QPalette.Link, QColor(DESC["LINK"]))
         pal.setColor(QPalette.LinkVisited, QColor(DESC["LINK"]))
@@ -4315,12 +4906,12 @@ class MainWindow(QMainWindow):
         self.btn_wf_copy = button(tr('Копировать путь'), lambda: self._current_wf_path() and QGuiApplication.clipboard().setText(str(self._current_wf_path())))
         brow.addWidget(self.btn_wf_reveal)
         brow.addWidget(self.btn_wf_copy)
+        from nd_access_qt import select_clients
+        self.btn_wf_api=button(tr("Разрешить для API"),lambda:select_clients(self.api,self._current_wf_path()),"Accent")
+        brow.addWidget(self.btn_wf_api)
         brow.addStretch()
         rl.addLayout(brow)
-        split.addWidget(right)
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 3)
-        split.setSizes([380, 620])
+        split = panes(self, "workflows", self.tree_wf, right, [380, 620], Qt.Horizontal)
         lay.addWidget(split, 1)
         return page
 
@@ -4354,6 +4945,7 @@ class MainWindow(QMainWindow):
         self.btn_post_commands.setCheckable(True)
         ppl.addWidget(self.btn_post_commands)
         self.post_commands_body = QWidget()
+        self.post_commands_body.setObjectName("PostCommandsBody")
         post_layout = QVBoxLayout(self.post_commands_body)
         post_layout.setContentsMargins(0, 0, 0, 0)
         self.chk_post_commands = QCheckBox(tr("Выполнять команды после успешного обновления"))
@@ -4375,11 +4967,16 @@ class MainWindow(QMainWindow):
         self.edit_post_commands.setPlaceholderText('-m pip install --upgrade package_name\n-m pip install -r "ComfyUI/requirements.txt"\n# Комментарий')
         self.edit_post_commands.setPlainText(self.cfg.get("post_update_commands", ""))
         self.edit_post_commands.textChanged.connect(lambda: self._set_cfg("post_update_commands", self.edit_post_commands.toPlainText()))
-        post_layout.addWidget(self.edit_post_commands)
-        post_layout.addWidget(muted(tr("При ошибке обновления команды пропускаются. При ошибке команды оставшиеся не выполняются. Вывод отображается в консоли."), True))
+        commands_note = muted(tr("При ошибке обновления команды пропускаются. При ошибке команды оставшиеся не выполняются. Вывод отображается в консоли."), True)
+        command_grip = adjustable(self, post_layout, "updates.commands", self.edit_post_commands, footer=commands_note)
         ppl.addWidget(self.post_commands_body)
         self.post_commands_body.hide()
+        bottom = ppl.contentsMargins().bottom()
+
         def toggle_commands(on):
+            margins = ppl.contentsMargins()
+            margins.setBottom(max(0, bottom - command_grip.height()) if on else bottom)
+            ppl.setContentsMargins(margins)
             self.post_commands_body.setVisible(on)
             self.btn_post_commands.setText(("▾  " if on else "▸  ") + tr("Команды после обновления"))
         self.btn_post_commands.toggled.connect(toggle_commands)
@@ -4399,12 +4996,9 @@ class MainWindow(QMainWindow):
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setMinimumHeight(200)
-        hdr = self.tree.header()
-        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for i in (1, 2, 3):
-            hdr.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        columns(self, self.tree, "updates", [185, 105, 100, 145], (0,))
         self.tree.itemDoubleClicked.connect(lambda it, _c: self._open_dir(Path(it.data(0, Qt.UserRole))))
-        npl.addWidget(self.tree, 1)
+        adjustable(self, npl, "updates", self.tree, 1)
         row2 = QHBoxLayout()
         row2.setSpacing(8)
         for text, fn in [(tr('↻  Список'), self.refresh_nodes),
@@ -4421,18 +5015,21 @@ class MainWindow(QMainWindow):
         npl.addWidget(self.chk_deps)
         npl.addWidget(muted(tr('Отключение ноды переименовывает её папку в «имя.disabled» — ComfyUI такие папки пропускает. Двойной клик по ноде открывает её папку.')))
         lay.addWidget(np_, 1)
+        lay.addStretch()
         return page
 
     # ── страница: установка нод ──
     def _page_install(self):
-        page, lay = self._new_page(tr('Установка нод'), tr('Вставь ссылку на репозиторий кастом-ноды — лаунчер скачает её в custom_nodes и поставит зависимости.'))
+        page, outer = self._new_page(tr('Кастомные ноды'), tr('Управление пакетами внутри ComfyUI/custom_nodes'))
+        install = QWidget()
+        lay = QVBoxLayout(install)
         ip, il = panel(tr('Ссылка на репозиторий'))
         self.edit_install = QPlainTextEdit()
         self.edit_install.setPlaceholderText(tr('https://github.com/автор/ComfyUI-Название\nМожно вставить несколько ссылок — каждую с новой строки'))
         self.edit_install.setFixedHeight(92)
         self.edit_install.setTabChangesFocus(True)
         self.edit_install.textChanged.connect(self._update_install_preview)
-        il.addWidget(self.edit_install)
+        adjustable(self, il, "nodes.urls", self.edit_install, 0)
         self.lbl_install_preview = QLabel()
         self.lbl_install_preview.setWordWrap(True)
         self.lbl_install_preview.setTextFormat(Qt.RichText)
@@ -4450,6 +5047,7 @@ class MainWindow(QMainWindow):
         il.addWidget(self.lbl_install_git)
         il.addWidget(muted(tr('Поддерживаются ссылки GitHub (в том числе на ветку: …/tree/dev), GitLab и других git-хостингов, а также короткая запись «автор/репозиторий». После установки перезапусти ComfyUI.')))
         lay.addWidget(ip)
+        lay.addStretch(1)
 
         hp, hl = panel(tr('История установки'))
         self.tree_install = QTreeWidget()
@@ -4457,11 +5055,7 @@ class MainWindow(QMainWindow):
         self.tree_install.setRootIsDecorated(False)
         self.tree_install.setAlternatingRowColors(True)
         self.tree_install.setMinimumHeight(180)
-        h = self.tree_install.header()
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        columns(self, self.tree_install, "nodes.history", [185, 160, 150, 190], (3,))
         self.tree_install.itemDoubleClicked.connect(lambda it, _c: self._open_install_item(it, folder=True))
         hl.addWidget(self.tree_install, 1)
         hrow = QHBoxLayout()
@@ -4470,7 +5064,8 @@ class MainWindow(QMainWindow):
         hrow.addStretch()
         hrow.addWidget(button(tr('Очистить историю'), self._clear_install_history, "Danger"))
         hl.addLayout(hrow)
-        lay.addWidget(hp, 1)
+        self.packages = Packages(self, install, hp, tr, button, C, fmt_size, find_git, _Bridge, run_in_thread)
+        outer.addWidget(self.packages, 1)
         self._update_install_preview()
         self._fill_install_history()
         return page
@@ -4560,15 +5155,13 @@ class MainWindow(QMainWindow):
         rrow.addWidget(button(tr("↻  Обновить"), self._reload_roots))
         fl.addLayout(rrow)
         self.tree_files = QTreeWidget()
-        self.tree_files.setHeaderLabels([tr("Файл"), tr("Размер")])
+        self.tree_files.setHeaderLabels([tr("Файл"), tr("Размер"), tr("Состояние")])
         self.tree_files.setRootIsDecorated(False)
         self.tree_files.setAlternatingRowColors(True)
         self.tree_files.setMinimumHeight(200)
-        h = self.tree_files.header()
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        columns(self, self.tree_files, "models.files", [200, 120, 165], (0,))
         self.tree_files.itemChanged.connect(lambda *_: self._update_dl_summary())
-        fl.addWidget(self.tree_files, 1)
+        adjustable(self, fl, "models.files", self.tree_files, 1)
         drow = QHBoxLayout()
         drow.addWidget(muted(tr("Папка для всех отмеченных файлов:"), False))
         last = self.cfg.get("dl_last_folder") or "checkpoints"
@@ -4628,17 +5221,13 @@ class MainWindow(QMainWindow):
         self.tree_dl.setRootIsDecorated(False)
         self.tree_dl.setAlternatingRowColors(True)
         self.tree_dl.setMinimumHeight(130)
-        h = self.tree_dl.header()
-        h.setStretchLastSection(True)
-        h.setMinimumSectionSize(60)
-        h.setSectionResizeMode(QHeaderView.Interactive)
-        for column, width in enumerate(getattr(self, "_dl_column_widths", [240, 160, 120, 190, 110])):
-            h.resizeSection(column, width)
-        h.sectionResized.connect(self._remember_dl_column_width)
+        columns(self, self.tree_dl, "models.queue", [215, 160, 120, 190, 110], (0,))
         self.tree_dl.itemDoubleClicked.connect(lambda it, _c: it.data(0, Qt.UserRole) and reveal_in_explorer(Path(it.data(0, Qt.UserRole))))
-        ql.addWidget(self.tree_dl)
+        adjustable(self, ql, "models.queue", self.tree_dl, 0)
         lay.addWidget(qp)
+        lay.addStretch()
         self._render_model_info()
+        self._dl_pause_icon = None
         self._render_dl_queue()
         return page
 
@@ -4675,13 +5264,14 @@ class MainWindow(QMainWindow):
         cb = self.cb_dl_root
         cb.blockSignals(True)
         cb.clear()
+        cb.addItem(tr("Авто · по приоритету и свободному месту"), "@auto")
         cb.addItem(tr("Эта сборка") + f"  ({self.comfy / 'models'})", "")
         for r in self.dl_roots:
             cb.addItem(f"{r['name']}  ({r['base']})", r["name"])
             cb.setItemData(cb.count() - 1, "\n".join(f"{k}: {pth}" for k, pth in r["folders"]), Qt.ToolTipRole)
         want = self.cfg.get("dl_root")
-        if want is None:  # первый раз — корень с is_default из yaml
-            want = next((r["name"] for r in self.dl_roots if r["default"]), "")
+        if want is not None and cb.findData(want) < 0:
+            cb.addItem(tr("Каталог недоступен") + " · " + str(want), want)
         cb.setCurrentIndex(max(0, cb.findData(want)))
         cb.blockSignals(False)
 
@@ -4692,7 +5282,10 @@ class MainWindow(QMainWindow):
         self.console.system(tr("Корни моделей: эта сборка + {0} из extra_model_paths.yaml", len(self.dl_roots)))
 
     def _on_root_changed(self, *_):
-        self._set_cfg("dl_root", self.cb_dl_root.currentData() or "")
+        selected = self.cb_dl_root.currentData() or ""
+        if getattr(self, "cfg", {}).get("dl_root") != selected:
+            self._set_cfg("dl_pin", None)
+        self._set_cfg("dl_root", selected)
         self._fill_folder_combo(self.cb_dl_folder, key=self._last_folder_key())
         self._on_common_folder_changed()
 
@@ -4706,7 +5299,7 @@ class MainWindow(QMainWindow):
         base = self.comfy / "models"
         if self.root and base.is_dir():
             for d in sorted(base.iterdir(), key=lambda x: x.name.lower()):
-                if d.is_dir() and not d.name.startswith(".") and d.name not in names:
+                if (modelpaths.is_link(d) or d.is_dir()) and not d.name.startswith(".") and d.name not in names:
                     names.append(d.name)
         return [(n, str(base / n)) for n in names], False
 
@@ -4746,6 +5339,9 @@ class MainWindow(QMainWindow):
             cb.addItem(label, pth)
             cb.setItemData(cb.count() - 1, k, Qt.UserRole + 1)
             cb.setItemData(cb.count() - 1, pth, Qt.ToolTipRole)
+        pin = self.cfg.get("dl_pin")
+        if not path and pin and pin.get("root") == self.cfg.get("dl_root") and pin.get("kind") == key:
+            path = pin.get("path")
         self._select_folder(cb, key=key, path=path)
         cb.blockSignals(False)
 
@@ -4769,6 +5365,9 @@ class MainWindow(QMainWindow):
 
     def _on_folder_activated(self, cb, i):
         if cb.itemData(i) != "__browse__":
+            kind = cb.itemData(i, Qt.UserRole + 1)
+            if kind and self.cfg.get("dl_root") != "@auto":
+                self._set_cfg("dl_pin", dict(kind=kind, root=self.cfg.get("dl_root"), path=cb.itemData(i)))
             cb.setProperty("prev", i)
             return
         start = cb.itemData(int(cb.property("prev") or 2)) or str(self.comfy / "models")
@@ -4965,15 +5564,23 @@ class MainWindow(QMainWindow):
         if self._downloads_stopping():
             raise ValueError(tr("Завершается остановка загрузки. Повтори через несколько секунд."))
         dest = Path(data["filename"])
-        if dest.exists():
+        if resolution.bounded(dest.exists, default=True):
             raise ValueError(tr('Файл назначения уже существует; загрузка остаётся в браузере.'))
-        if not dest.parent.is_dir():
+        if not resolution.bounded(dest.parent.is_dir):
             raise ValueError(tr('Папка назначения недоступна.'))
         target = os.path.normcase(str(dest))
         if any(os.path.normcase(str(q["dest"])) == target and q["status"] not in ("done", "error", "cancelled")
                for q in self.dl_queue):
             raise ValueError(tr('Этот файл уже есть в очереди загрузок.'))
-        return dest
+        def plan_browser():
+            queued = list(self.dl_queue) + [dict(dest=Path(v["filename"]), size=v.get("total_bytes"))
+                for key, (_, v) in self._browser_reservations.items() if key != data.get("request_id")]
+            plan = resolution.Planner(resolution.Catalog(self.comfy, sections=[]), queued, [dest.parent])
+            return plan.choose(dict(name=dest.name, folder="browser", size=data.get("total_bytes")), once=dest.parent)
+        decision = resolution.bounded(plan_browser, 1.5)
+        if not decision:
+            raise ValueError(tr("Проверь папку, права записи, свободное место и очередь."))
+        return decision
 
     def _on_browser_request(self, envelope):
         try:
@@ -4984,6 +5591,8 @@ class MainWindow(QMainWindow):
             if sys.platform != "win32" or not self.root or not self.python_exe.is_file():
                 raise ValueError(tr('Для приёма загрузки выбери портативную сборку ComfyUI на Windows.'))
             action, data = envelope["action"], envelope["data"]
+            if action != "ping" and self._service_busy():
+                raise ValueError(tr("Дождись окончания обслуживания через API."))
             if action == "ping":
                 result = {"ok": True, "version": VERSION}
             else:
@@ -4998,7 +5607,7 @@ class MainWindow(QMainWindow):
                         raise ValueError("Request ID already used")
                     result = {"ok": True, "accepted": True}
                 elif action == "prepare":
-                    dest = self._check_browser_destination(data)
+                    dest = self._check_browser_destination(data)["dest"]
                     target = os.path.normcase(str(dest))
                     if any(k != request_id and os.path.normcase(v[1]["filename"]) == target
                            for k, v in self._browser_reservations.items()):
@@ -5015,11 +5624,13 @@ class MainWindow(QMainWindow):
                     if not reservation:
                         raise ValueError("Reservation expired; prepare again")
                     payload = reservation[1]
-                    dest = self._check_browser_destination(payload)
-                    q = dict(name=dest.name, dest=dest, folder=dest.parent, size=payload["total_bytes"],
+                    plan = self._check_browser_destination(payload)
+                    dest = plan["dest"]
+                    q = dict(plan, name=dest.name, size=payload["total_bytes"],
                              status="queued", source="browser", info={"source": "browser"},
                              f={"url": payload["final_url"], "original_url": payload["url"]})
                     steps = self._dl_steps(q)
+                    q["build_id"] = self.operations.target.build_id
                     self.dl_queue.append(q)
                     self._browser_committed[request_id] = payload
                     del self._browser_reservations[request_id]
@@ -5097,6 +5708,17 @@ class MainWindow(QMainWindow):
             self.lbl_launcher_update.setToolTip(tr('Открыть страницу обновления лаунчера'))
 
     def _on_bridge(self, tag, result, error):
+        if isinstance(tag, tuple) and tag[0] == "model_summary":
+            if tag[1] == getattr(self, "_model_seq", None) and tag[2] == self.operations.target:
+                self._apply_model_summary(result, error)
+            return
+        if isinstance(tag, tuple) and tag[0] == "wf_card":
+            if tag[1] == getattr(self, "_wf_seq", None) and tag[2] == self.operations.target:
+                if error:
+                    self._empty_view(tr("Требуется проверка"))
+                else:
+                    self.wf_view.set_entry(*self.render_entry(*result))
+            return
         if isinstance(tag, tuple) and tag[0] == "backup_job":
             return self._on_backup_job(tag[1], result, error)
         if isinstance(tag, tuple) and tag[0] == "platform_job":
@@ -5221,7 +5843,8 @@ class MainWindow(QMainWindow):
     def _on_common_folder_changed(self, *_):
         path = self.cb_dl_folder.currentData()
         if path and path != "__browse__":
-            self._set_cfg("dl_last_folder", self.cb_dl_folder.currentData(Qt.UserRole + 1) or path)
+            kind = self.cb_dl_folder.currentData(Qt.UserRole + 1)
+            self._set_cfg("dl_last_folder", kind or path)
             self.cb_dl_folder.setToolTip(str(path))
         self._update_dl_summary()
 
@@ -5237,41 +5860,172 @@ class MainWindow(QMainWindow):
                 out.append((f, Path(value)))
         return out
 
+    def _download_kind(self):
+        return self.cb_dl_folder.currentData(Qt.UserRole + 1) or self._last_folder_key() or "checkpoints"
+
     def _update_dl_summary(self):
-        if not hasattr(self, "lbl_space"):
+        if not hasattr(self, "lbl_space") or not hasattr(self, "btn_download"):
             return
+        self._model_seq = getattr(self, "_model_seq", 0) + 1
+        seq = self._model_seq
+        self.btn_download.setEnabled(False)
+        self.lbl_space.setText(tr("Проверяю…"))
+        QTimer.singleShot(120, lambda: self._probe_downloads(seq))
+
+    def _probe_downloads(self, seq):
+        if seq != self._model_seq or not self.root:
+            return
+        files = list(self._current_files())
+        kind = self._download_kind()
+        folder = self.cb_dl_folder.currentData()
+        snap = self.api.snapshot()
+        auto = self.cb_dl_root.currentData() == "@auto" and self.cb_dl_folder.currentData(Qt.UserRole + 1)
+
+        def work():
+            catalog, _ = nd_inspection.context(snap, classes=False) if files else (None, None)
+            states = []
+            for f in files:
+                states.append(catalog.lookup(dict(f, folder=kind)))
+            free = resolution.bounded(lambda: disk_free(Path(folder))) if folder and not auto else None
+            return states, free, auto
+        run_in_thread(self._bridge, ("model_summary", seq, snap.target), work)
+
+    def _apply_model_summary(self, result, error):
+        if error:
+            self.lbl_space.setText(tr("Требуется проверка"))
+            return
+        states, free, auto = result
+        self.tree_files.blockSignals(True)
+        for i, state in enumerate(states):
+            item = self.tree_files.topLevelItem(i)
+            if item:
+                item.setText(2, model_status(state))
+                item.setToolTip(2, model_details(state))
+                if state["status"] != "missing" and item.data(2, Qt.UserRole) != state["status"]:
+                    item.setCheckState(0, Qt.Unchecked)
+                item.setData(2, Qt.UserRole, state["status"])
+        self.tree_files.blockSignals(False)
         rows = self._checked_rows() if self.model_info else []
         self.btn_download.setEnabled(bool(rows))
-        need = {}
-        for f, folder in rows:
-            free, anchor = disk_free(folder)
-            d = need.setdefault(anchor, [0, free])
-            d[0] += f["size"]
-        if not rows:
-            g = self.cb_dl_folder.currentData()
-            if g and g != "__browse__":
-                free, anchor = disk_free(Path(g))
-                need[anchor] = [0, free]
         parts = []
-        for anchor, (n, free) in need.items():
-            if free is None:
-                parts.append(html.escape(tr("Диск {0}: свободное место неизвестно", anchor)))
-                continue
-            left = free - n
-            color = C["RED"] if left < 0 else (C["YELLOW"] if left < 20 * 1024 ** 3 else C["GREEN"])
-            txt = tr("Диск {0}: свободно {1}", anchor, fmt_size(free))
-            if n:
-                txt += " · " + tr("к загрузке {0}", fmt_size(n))
-                if left < 0:
-                    txt += " · " + tr("не хватает {0}", fmt_size(-left))
-            parts.append(f'<span style="color:{color}">● {html.escape(txt)}</span>')
-        head = ""
         if rows:
-            head = html.escape(tr("Отмечено файлов: {0}, объём: {1}", len(rows), fmt_size(sum(f["size"] for f, _ in rows)))) + "<br>"
-        self.lbl_space.setText(head + "<br>".join(parts))
+            parts.append(tr("Отмечено файлов: {0}, объём: {1}", len(rows), fmt_size(sum(f["size"] for f, _ in rows))))
+        if auto:
+            parts.append(tr("Авто · по приоритету и свободному месту"))
+        elif free and free[0] is not None:
+            parts.append(tr("Диск {0}: свободно {1}", free[1], fmt_size(free[0])))
+        else:
+            parts.append(tr("Свободное место неизвестно"))
+        self.lbl_space.setText("<br>".join(map(html.escape, parts)))
+
+    def _plan_models(self, models, manual=False, cli=False):
+        if not models:
+            return []
+        snap = self.api.snapshot()
+        queue = [dict(q) for q in self.dl_queue]
+        queue.extend(dict(dest=Path(v["filename"]), size=v.get("total_bytes"))
+                     for deadline, v in self._browser_reservations.values() if deadline > time.monotonic())
+        custom = tuple(self.cfg.get("dl_custom_folders") or [])
+        selected = self.cb_dl_root.currentData()
+        value = self.cb_dl_folder.currentData()
+        automatic = selected == "@auto"
+        pin = self.cfg.get("dl_pin") or {}
+        manager = self.cfg.get("model_manager_rules") or {}
+        roots = list(self.dl_roots)
+        target = next((r for r in roots if r["name"] == selected), None)
+        once = manual and value and not self.cb_dl_folder.currentData(Qt.UserRole + 1)
+        result, problems = [], []
+
+        def work():
+            catalog, _ = nd_inspection.context(snap, classes=False)
+            planner = resolution.Planner(catalog, queue, custom)
+            for m in models:
+                state = catalog.lookup(m)
+                name, kind = m["name"], m["folder"]
+                explicit = m.get("destination") if not manual else None
+                if (not manual and (state["pending"] or
+                        ((state["status"] != "missing" or state.get("unavailable")) and not explicit))) or not resolution.safe_name(name):
+                    problems.append(name)
+                    continue
+                saved = None
+                if explicit:
+                    saved = explicit
+                elif not automatic:
+                    if selected and not target:
+                        problems.append(name)
+                        continue
+                    if manual:
+                        saved = value
+                    elif pin.get("kind") == kind and pin.get("root") == selected:
+                        saved = pin.get("path")
+                    elif target:
+                        saved = next((p for k, p in target["folders"] if modelpaths.canonical(k) == modelpaths.canonical(kind)), None)
+                        if saved is None:
+                            problems.append(name)
+                            continue
+                    else:
+                        saved = snap.root / "ComfyUI/models" / kind
+                try:
+                    rules = manager.get(modelpaths.canonical(kind), []) if isinstance(manager, dict) else []
+                    job = planner.choose(m, once=value if once else None, saved=saved, cli=cli,
+                                         manager=rules if isinstance(rules, list) else (), overwrite=manual or bool(explicit and m.get("replace")))
+                except ValueError:
+                    problems.append(name)
+                    continue
+                job.update(name=Path(name).name, f=m.get("_original", m), size=m["size"] if isinstance(m.get("size"), int) else 0,
+                           state=state, exists=catalog.call(job["dest"].exists))
+                result.append(job)
+        wait = QDialog(self)
+        wait.setWindowTitle(tr("Проверяю…"))
+        layout = QVBoxLayout(wait)
+        layout.addWidget(muted(tr("Проверяю пути и свободное место…")))
+        layout.addWidget(button(tr("Отмена"), wait.reject))
+        bridge = _Bridge()
+        bridge.done.connect(wait.accept)
+        success = []
+
+        def plan():
+            work()
+            success.append(True)
+        run_in_thread(bridge, None, plan)
+        if wait.exec() != QDialog.Accepted or snap.target != self.operations.target:
+            return []
+        if not success or problems:
+            QMessageBox.warning(self, APP_TITLE, tr("Проверь папку, права записи, свободное место и очередь.") +
+                                "\n" + "\n".join(problems[:8]))
+            return []
+        if any(job["exists"] is None for job in result):
+            QMessageBox.warning(self, APP_TITLE, tr("Требуется проверка"))
+            return []
+        if result:
+            box = QMessageBox(self)
+            box.setTextFormat(Qt.PlainText)
+            box.setWindowTitle(tr("Загрузка моделей"))
+            lines = [model_status(j["state"]) + (" · " + tr("Перезаписать") if j["exists"] else "") +
+                     "\n" + str(j["dest"]) + ("" if manual else "\n" + j["f"]["url"]) for j in result]
+            box.setText("\n".join(lines[:5]))
+            if len(lines) > 5:
+                box.setDetailedText("\n".join(lines))
+            box.setInformativeText(tr("Подтвердить загрузку в указанные папки?"))
+            yes = box.addButton(tr("Загрузить"), QMessageBox.YesRole)
+            skip = box.addButton(tr("Пропустить"), QMessageBox.NoRole) if manual and any(j["exists"] for j in result) else None
+            cancel = box.addButton(tr("Отмена"), QMessageBox.RejectRole)
+            box.setDefaultButton(cancel)
+            box.exec()
+            if skip and box.clickedButton() is skip:
+                result = [j for j in result if not j["exists"]]
+            elif box.clickedButton() is not yes:
+                return []
+        for job in result:
+            job["overwrite"] = job.pop("exists")
+            job.pop("state")
+        return result if snap.target == self.operations.target else []
 
     # ── загрузка моделей: очередь ──
     def start_downloads(self):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         if self._downloads_stopping():
             self.console.system(tr("Завершается остановка загрузки. Повтори через несколько секунд."))
             return
@@ -5283,37 +6037,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_TITLE, tr("Отметь файлы для загрузки."))
             return
         info = self.model_info
-        jobs = []
-        for f, folder in rows:
-            name = f["name"].replace("\\", "/").rsplit("/", 1)[-1]
-            jobs.append(dict(f=f, folder=folder, name=name, dest=folder / name, size=f["size"]))
-        existing = [j for j in jobs if j["dest"].exists()]
-        if existing:
-            box = QMessageBox(self)
-            box.setWindowTitle(APP_TITLE)
-            box.setText(tr("Эти файлы уже есть:") + "\n\n" + "\n".join(f'{j["dest"]}  ({fmt_size(j["dest"].stat().st_size) if j["dest"].is_file() else "?"})' for j in existing[:10])
-                        + ("\n…" if len(existing) > 10 else "") + "\n\n" + tr("Перезаписать их?"))
-            yes = box.addButton(tr("Перезаписать"), QMessageBox.YesRole)
-            skip = box.addButton(tr("Пропустить"), QMessageBox.NoRole)
-            box.addButton(tr("Отмена"), QMessageBox.RejectRole)
-            box.exec()
-            if box.clickedButton() is skip:
-                jobs = [j for j in jobs if j not in existing]
-            elif box.clickedButton() is not yes:
-                return
+        models = [dict(f, _original=f, folder=self._download_kind()) for f, _ in rows]
+        jobs = self._plan_models(models, manual=True, cli=info["source"] == "hf" and self.chk_hf_cli.isChecked())
         if not jobs:
             return
-        short = {}
-        for j in jobs:
-            free, anchor = disk_free(j["folder"])
-            d = short.setdefault(anchor, [0, free])
-            d[0] += j["size"]
-        lack = [(a, n, fr) for a, (n, fr) in short.items() if fr is not None and n > fr]
-        if lack and QMessageBox.question(self, APP_TITLE, "\n".join(
-                tr("Диск {0}: нужно {1}, свободно {2}.", a, fmt_size(n), fmt_size(fr)) for a, n, fr in lack)
-                + "\n\n" + tr("Места может не хватить. Всё равно начать?")) != QMessageBox.Yes:
-            return
-        self._set_cfg("dl_last_folder", self.cb_dl_folder.currentData(Qt.UserRole + 1) or self.cb_dl_folder.currentData())
         steps = []
         if info["source"] == "hf" and self.chk_hf_cli.isChecked():   # пакеты нужны только для режима hf CLI
             if not self.has_package("huggingface_hub"):
@@ -5323,8 +6050,8 @@ class MainWindow(QMainWindow):
                 steps.append((tr("Установка hf_xet (быстрая загрузка с Hugging Face)"), self.python_exe,
                               ["-s", "-m", "pip", "install", "hf_xet"], self.root))
         for j in jobs:
-            q = dict(name=j["name"], dest=j["dest"], folder=j["folder"], size=j["size"], status="queued",
-                     source=info["source"], f=j["f"], info=info)
+            q = dict(j, status="queued", source=info["source"], info=info)
+            q["build_id"] = self.operations.target.build_id
             self.dl_queue.append(q)
             steps += self._dl_steps(q)
         self._render_dl_queue()
@@ -5338,13 +6065,25 @@ class MainWindow(QMainWindow):
         self.update_controls()
 
     def _dl_steps(self, q):
-        return [lambda q=q: self._dl_begin(q), self._dl_step(q, q["f"], q["info"]), lambda q=q: self._dl_finish(q)]
+        def check():
+            if not resolution.bounded(lambda: resolution.still_valid(q)):
+                return False
+            q["folder"].mkdir(parents=True, exist_ok=True)
+            return resolution.bounded(lambda: resolution.still_valid(q))
+
+        def refused():
+            q.update(status="error", error=tr("Проверь папку, права записи, свободное место и очередь."))
+            self.console.system(q["error"], error=True)
+            self._render_dl_queue()
+
+        commands = [lambda: self._dl_begin(q), self._dl_step(q, q["f"], q["info"]), lambda: self._dl_finish(q)]
+        return [dict(preflight=check, refused=refused, commands=commands)]
 
     def _dl_step(self, q, f, info):
         # All direct downloads share one command, script, chunk size and connection count.
         # Only source URL, credentials, optional hash and overwrite policy differ.
         source = info["source"]
-        sha = f.get("sha256") or ""
+        sha = str(f.get("sha256") or "")
         if source in ("browser", "workflow"):
             from urllib.parse import urlsplit
             civ_hosts = {"civitai.red", "www.civitai.red", "civitai.com", "www.civitai.com"}
@@ -5365,7 +6104,9 @@ class MainWindow(QMainWindow):
                            (original_host in ms_hosts and ("/resolve/" in parsed.path or
                             (parsed.path.startswith("/api/v1/models/") and parsed.path.endswith("/repo")))))
             url = original if is_endpoint else f["url"]
-            env = {"ND_DL_TOKEN": host_token(urlsplit(url).hostname), "ND_DL_NO_OVERWRITE": "1"}
+            env = {"ND_DL_TOKEN": host_token(urlsplit(url).hostname)}
+            if source == "browser" or not q.get("overwrite"):
+                env["ND_DL_NO_OVERWRITE"] = "1"
             if original_host in civ_hosts | hf_hosts | ms_hosts and original != url:
                 env.update(ND_DL_REFRESH_URL=original, ND_DL_REFRESH_TOKEN=host_token(original_host))
             if is_endpoint and f["url"] != original:
@@ -5381,6 +6122,8 @@ class MainWindow(QMainWindow):
             env = {"ND_DL_TOKEN": self.edit_civ_token.text().strip()}
             url, label = f["url"], "Civitai"
         q["via"] = "direct"
+        if not q.get("overwrite"):
+            env["ND_DL_NO_OVERWRITE"] = "1"
         return (f"{label} · {q['name']}", self.python_exe,
                 ["-s", "-c", FAST_DL_SCRIPT, url, str(q["dest"]), str(self.spin_conn.value()), sha],
                 q["folder"], env)
@@ -5412,11 +6155,6 @@ class MainWindow(QMainWindow):
         q["speed_text"] = "—"
         self._dl_output_buf = ""
         self.dl_current = q
-        try:
-            q["folder"].mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            q["status"] = "error"
-            q["error"] = str(e)
         if hasattr(self, "dl_bar"):
             self.dl_bar.setValue(0)
             self.lbl_dl.setText(q["name"])
@@ -5582,6 +6320,9 @@ class MainWindow(QMainWindow):
         self.update_controls()
 
     def resume_downloads(self):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         if self._downloads_stopping() or self.dl_tasks.busy:
             return
         steps = []
@@ -5644,9 +6385,6 @@ class MainWindow(QMainWindow):
         self._render_dl_queue()
         self._update_dl_summary()
         self.update_controls()
-
-    def _remember_dl_column_width(self, column, old_size, new_size):
-        self._dl_column_widths = [self.tree_dl.columnWidth(i) for i in range(5)]
 
     def _update_dl_metrics(self, q):
         item = q.get("_item")
@@ -5712,12 +6450,8 @@ class MainWindow(QMainWindow):
         spl.addWidget(self.lbl_src)
         lay.addWidget(sp)
 
-        body = QHBoxLayout()
-        body.setSpacing(14)
-
         wp, wpl = panel(tr('Что перенести'))
         wp.setMinimumWidth(300)
-        wp.setMaximumWidth(400)
         wp.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.chk_t_settings = QCheckBox(tr('Настройки и Manager (папка user)').replace("&", "&&"))
         self.chk_t_settings.setToolTip(tr('Всё из ComfyUI/user, кроме воркфлоу: настройки интерфейса, горячие клавиши, конфиг Manager.'))
@@ -5771,7 +6505,6 @@ class MainWindow(QMainWindow):
         wpl.addWidget(self.chk_gentle)
         wpl.addStretch()
         wpl.addWidget(button(tr('⇄  Перенести выбранное'), self.transfer_selected_items))
-        body.addWidget(wp)
 
         npnl, npl = panel(tr('Кастом-ноды'))
         self.lbl_src_nodes = muted(tr('Ноды появятся после сканирования. Недостающие подсвечиваются и отмечаются автоматически.'))
@@ -5781,12 +6514,9 @@ class MainWindow(QMainWindow):
         self.tree_src.setRootIsDecorated(False)
         self.tree_src.setAlternatingRowColors(True)
         self.tree_src.setMinimumHeight(220)
-        h = self.tree_src.header()
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        columns(self, self.tree_src, "transfer", [152, 172, 133], (0,))
         self.tree_src.itemChanged.connect(lambda *_: self._update_src_nodes_label())
-        npl.addWidget(self.tree_src, 1)
+        adjustable(self, npl, "transfer", self.tree_src, 1)
         r1 = QHBoxLayout()
         r1.setSpacing(8)
         r1.addWidget(muted(tr('Отметить:'), False))
@@ -5806,8 +6536,8 @@ class MainWindow(QMainWindow):
         self.chk_t_deps.setChecked(bool(self.cfg.get("transfer_node_deps", True)))
         self.chk_t_deps.toggled.connect(lambda v: self._set_cfg("transfer_node_deps", v))
         npl.addWidget(self.chk_t_deps)
-        body.addWidget(npnl, 1)
-        lay.addLayout(body, 1)
+        npl.addStretch()
+        lay.addWidget(panes(self, "transfer", wp, npnl, [338, 650], Qt.Horizontal, form=True), 1)
 
         self.xfer_panel, xl = panel()
         xrow = QHBoxLayout()
@@ -5824,6 +6554,7 @@ class MainWindow(QMainWindow):
         xl.addLayout(xrow)
         self.xfer_panel.hide()
         lay.addWidget(self.xfer_panel)
+        lay.addStretch()
         return page
 
     # ── страница: папки ──
@@ -5858,7 +6589,7 @@ class MainWindow(QMainWindow):
         page, lay = self._new_page(tr("Пути к моделям"), tr("Подключи модели из других сборок и папок без копирования. Лаунчер ведёт ComfyUI/extra_model_paths.yaml и при необходимости создаёт ссылки на папки. ComfyUI увидит изменения после перезапуска."))
         if not hasattr(self, "_mp_sections"):
             self._mp_sections, self._mp_status, self._mp_seq = [], {}, 0
-        self._mp_edit = None   # при пересборке интерфейса (тема, язык) редактор закрывается
+        self._mp_edit = None
 
         sp, spl = panel(tr("Подключённые источники — записи в extra_model_paths.yaml"))
         self.tree_mp = QTreeWidget()
@@ -5866,13 +6597,10 @@ class MainWindow(QMainWindow):
         self.tree_mp.setRootIsDecorated(False)
         self.tree_mp.setAlternatingRowColors(True)
         self.tree_mp.setMinimumHeight(150)
-        h = self.tree_mp.header()
-        h.setStretchLastSection(False)
-        for c, mode in ((0, QHeaderView.ResizeToContents), (1, QHeaderView.Stretch), (2, QHeaderView.Stretch), (3, QHeaderView.ResizeToContents)):
-            h.setSectionResizeMode(c, mode)
+        columns(self, self.tree_mp, "paths.sources", [165, 190, 165, 148], (1, 2))
         self.tree_mp.itemSelectionChanged.connect(self._mp_update_buttons)
         self.tree_mp.itemDoubleClicked.connect(lambda *_: self._mp_edit_selected())
-        spl.addWidget(self.tree_mp, 1)
+        adjustable(self, spl, "paths.sources", self.tree_mp, 1)
         row = QHBoxLayout()
         row.addWidget(button(tr("＋ Другая сборка ComfyUI…"), lambda: self._mp_add(True), "Accent"))
         row.addWidget(button(tr("＋ Папка с моделями…"), lambda: self._mp_add(False)))
@@ -5887,8 +6615,6 @@ class MainWindow(QMainWindow):
         spl.addLayout(row)
         lay.addWidget(sp, 3)
 
-        mid = QHBoxLayout()
-        mid.setSpacing(14)
         self.mp_editor, el = panel()
         self.lbl_mp_editor = QLabel()
         self.lbl_mp_editor.setObjectName("PanelTitle")
@@ -5912,12 +6638,9 @@ class MainWindow(QMainWindow):
         self.tree_mp_types.setHeaderLabels([tr("Тип моделей"), tr("Подпапка"), tr("Файлов"), tr("Как подключить")])
         self.tree_mp_types.setRootIsDecorated(False)
         self.tree_mp_types.setMinimumHeight(220)
-        th = self.tree_mp_types.header()
-        th.setStretchLastSection(False)
-        for c, mode in ((0, QHeaderView.Stretch), (1, QHeaderView.Stretch), (2, QHeaderView.ResizeToContents), (3, QHeaderView.ResizeToContents)):
-            th.setSectionResizeMode(c, mode)
+        columns(self, self.tree_mp_types, "paths.types", [125, 115, 80, 145], (0, 1))
         self.tree_mp_types.itemChanged.connect(lambda *_: self._mp_preview())
-        el.addWidget(self.tree_mp_types, 1)
+        adjustable(self, el, "paths.types", self.tree_mp_types, 1)
         el.addWidget(muted(tr("Тип — имя папки моделей в ComfyUI (loras, LLM, TTS, sam3…); дважды щёлкни, чтобы переименовать. «Ссылка» нужна нодам, которые ищут модели только в ComfyUI\\models и не читают yaml."), True))
         trow = QHBoxLayout()
         trow.addWidget(button(tr("＋ Тип вручную…"), self._mp_add_type))
@@ -5931,20 +6654,18 @@ class MainWindow(QMainWindow):
         srow.addWidget(button(tr("Отмена"), self._mp_close_editor))
         srow.addStretch()
         el.addLayout(srow)
+        el.addStretch()
         self.mp_editor.setVisible(False)
-        mid.addWidget(self.mp_editor, 5)
-
-        right = QVBoxLayout()
+        right_panel = QWidget()
+        right = QVBoxLayout(right_panel)
+        right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(14)
         op, opl = panel(tr("Где ComfyUI будет искать модели"))
         self.tree_mp_order = QTreeWidget()
         self.tree_mp_order.setHeaderLabels([tr("Тип / папка"), tr("Откуда")])
         self.tree_mp_order.setMinimumHeight(220)
-        oh = self.tree_mp_order.header()
-        oh.setStretchLastSection(False)
-        oh.setSectionResizeMode(0, QHeaderView.Stretch)
-        oh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        opl.addWidget(self.tree_mp_order, 1)
+        columns(self, self.tree_mp_order, "paths.order", [160, 155], (0,))
+        adjustable(self, opl, "paths.order", self.tree_mp_order, 1)
         opl.addWidget(muted(tr("Если одинаковый файл есть в нескольких папках, ComfyUI берёт первый по списку."), True))
         right.addWidget(op, 1)
         yp, ypl = panel()
@@ -5957,13 +6678,15 @@ class MainWindow(QMainWindow):
         self.edit_mp_yaml.setObjectName("Mono")
         self.edit_mp_yaml.setMinimumHeight(220)
         self.edit_mp_yaml.setVisible(False)
-        ypl.addWidget(self.edit_mp_yaml)
+        yaml_grip = adjustable(self, ypl, "paths.yaml", self.edit_mp_yaml)
+        yaml_grip.hide()
+        self.btn_mp_yaml.toggled.connect(yaml_grip.setVisible)
         self.btn_mp_yaml.toggled.connect(lambda on: (self.edit_mp_yaml.setVisible(on),
                                                      self.btn_mp_yaml.setText(("▾  " if on else "▸  ") + tr("Предпросмотр extra_model_paths.yaml"))))
         ypl.addWidget(muted(tr("Перед записью сохраняется копия extra_model_paths.yaml.bak. Секции, написанные вручную, не меняются, пока ты их не изменишь здесь."), True))
         right.addWidget(yp)
-        mid.addLayout(right, 4)
-        lay.addLayout(mid, 4)
+        right.addStretch()
+        lay.addWidget(panes(self, "paths", self.mp_editor, right_panel, [530, 430], Qt.Horizontal, form=True), 4)
 
         lp, lpl = panel(tr("Ссылки на папки — для нод, которые ищут модели только в ComfyUI\\models"))
         self.tree_mp_links = QTreeWidget()
@@ -5971,16 +6694,14 @@ class MainWindow(QMainWindow):
         self.tree_mp_links.setRootIsDecorated(False)
         self.tree_mp_links.setAlternatingRowColors(True)
         self.tree_mp_links.setMinimumHeight(110)
-        lh = self.tree_mp_links.header()
-        lh.setStretchLastSection(False)
-        for c, mode in ((0, QHeaderView.Stretch), (1, QHeaderView.Stretch), (2, QHeaderView.ResizeToContents)):
-            lh.setSectionResizeMode(c, mode)
-        lpl.addWidget(self.tree_mp_links, 1)
+        columns(self, self.tree_mp_links, "paths.links", [198, 192, 150], (0, 1))
+        adjustable(self, lpl, "paths.links", self.tree_mp_links, 1)
         lrow = QHBoxLayout()
         lrow.addWidget(button(tr("＋ Создать ссылку…"), self._mp_new_link))
         lrow.addWidget(button(tr("Удалить ссылку"), self._mp_delete_link, "Danger"))
         lrow.addWidget(muted(tr("Удаляется только ссылка — файлы в исходной папке остаются. Ссылки работают без прав администратора на локальных дисках."), True), 1)
         lpl.addLayout(lrow)
+        lpl.addStretch()
         lay.addWidget(lp, 2)
 
         nrow = QHBoxLayout()
@@ -5991,8 +6712,7 @@ class MainWindow(QMainWindow):
         nrow.addWidget(self.btn_mp_restart)
         nrow.addStretch()
         lay.addLayout(nrow)
-        for tree in (self.tree_mp, self.tree_mp_types, self.tree_mp_order, self.tree_mp_links):
-            fill_header_over_scrollbar(tree)
+        lay.addStretch(1)
         self._mp_render()
         return page
 
@@ -6012,16 +6732,30 @@ class MainWindow(QMainWindow):
             return
         sections = modelpaths.parse(self._mp_text(), str(self.comfy))
         self._mp_sections = sections
+        self._mp_status = {}
+        self._mp_live = {}
+        self._mp_links = []
+        self._mp_pending_restart = False
         self._mp_seq += 1
         seq = self._mp_seq
         self._mp_render()
-        run_in_thread(self._bridge, ("mp_status", seq),
-                      lambda: {s["key"]: modelpaths.section_status(s) for s in sections})
+        snap = self.api.snapshot()
+
+        def work():
+            catalog, _ = nd_inspection.context(snap, classes=False)
+            checks = {}
+            for s in sections:
+                if s["enabled"]:
+                    checks[s["key"]] = catalog.call(lambda item=s: modelpaths.section_status(item)) or (
+                        [(k, p, False, 0) for k, p in modelpaths.entry_paths(s)], False)
+            links = catalog.call(lambda: modelpaths.list_links(snap.root / "ComfyUI")) or []
+            return checks, dict(catalog.live), catalog.pending, links
+        run_in_thread(self._bridge, ("mp_status", seq), work)
 
     def _on_mp_status(self, seq, result, error):
         if seq != self._mp_seq or error is not None:
             return
-        self._mp_status = result
+        self._mp_status, self._mp_live, self._mp_pending_restart, self._mp_links = result
         self._mp_render()
 
     def _mp_render(self):
@@ -6050,6 +6784,8 @@ class MainWindow(QMainWindow):
                     status, color = tr("✓ файлов: {0}", total), C["GREEN"]
             if not s["enabled"]:
                 status, color = tr("выключено"), C["MUTED"]
+            elif getattr(self, "_mp_pending_restart", False):
+                status, color = tr("Требуется перезапуск"), C["YELLOW"]
             title = s["title"] + ("  ★" if s["is_default"] else "") + ("" if s["managed"] else "  " + tr("(вручную)"))
             it = QTreeWidgetItem([title, s["base"], what or "—", status])
             it.setForeground(3, QColor(color))
@@ -6077,18 +6813,26 @@ class MainWindow(QMainWindow):
             top = QTreeWidgetItem([t, ""])
             for i, (p, src) in enumerate(rows, 1):
                 ch = QTreeWidgetItem([f"{i}. {p}", names.get(src, src)])
-                if not os.path.isdir(p):
+                live = getattr(self, "_mp_live", {}).get(modelpaths.canonical(t))
+                if live is not None:
+                    actual = [Path(x) for x in live]
+                    current = "№" + str(actual.index(Path(p))+1) if Path(p) in actual else "—"
+                    ch.setText(1, ch.text(1) + " · ComfyUI " + current)
+                if any(Path(path) == Path(p) and not ok for rows, _ in self._mp_status.values()
+                       for _, path, ok, _ in rows):
                     ch.setForeground(0, QColor(C["RED"]))
                     ch.setToolTip(0, tr("Папка недоступна"))
                 top.addChild(ch)
             self.tree_mp_order.addTopLevelItem(top)
+        if getattr(self, "_mp_pending_restart", False):
+            self.tree_mp_order.insertTopLevelItem(0, QTreeWidgetItem(["extra_model_paths.yaml", tr("Требуется перезапуск")]))
         self.tree_mp_order.expandAll()
 
     def _mp_render_links(self):
         self.tree_mp_links.clear()
         if not self.root:
             return
-        for link, target, ok in modelpaths.list_links(self.comfy):
+        for link, target, ok in getattr(self, "_mp_links", []):
             rel = os.path.relpath(link, str(self.root))
             it = QTreeWidgetItem([rel, target, tr("✓ работает") if ok else tr("✗ цель недоступна")])
             it.setForeground(2, QColor(C["GREEN"] if ok else C["RED"]))
@@ -6120,6 +6864,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "cb_dl_root"):   # вкладка «Загрузка моделей» сразу видит новые папки
             self.dl_roots = self._load_model_roots()
             self._fill_root_combo()
+            self._fill_folder_combo(self.cb_dl_folder, key=self._last_folder_key())
+            self._update_dl_summary()
         self._mp_refresh()
         return True
 
@@ -6405,12 +7151,16 @@ class MainWindow(QMainWindow):
         self.spin_backup_keep.setRange(0, 999)
         self.spin_backup_keep.setFixedWidth(80)
         self.spin_backup_keep.setValue(int(self.cfg.get("backup_keep", 10)))
-        self.spin_backup_keep.setToolTip(tr("Старые точки удаляются автоматически после создания новой. 0 — без ограничения."))
+        self.spin_backup_keep.setToolTip(tr("Лимит учитывает только полные точки этой сборки. 0 отключает очистку."))
         self.spin_backup_keep.valueChanged.connect(lambda v: self._set_cfg("backup_keep", v))
+        self.spin_backup_keep.valueChanged.connect(self._preview_retention)
         krow.addWidget(self.spin_backup_keep)
-        krow.addWidget(muted(tr("(0 — без ограничения; старые удаляются после создания новой)"), False))
+        krow.addWidget(muted(tr("0 — без ограничения. Очистка после новой полной точки."), False))
         krow.addStretch()
         spl.addLayout(krow)
+        self.lbl_retention = muted("", True)
+        self.lbl_retention.setTextFormat(Qt.PlainText)
+        spl.addWidget(self.lbl_retention)
         self.lbl_backup_store = muted("", True)
         spl.addWidget(self.lbl_backup_store)
         lay.addWidget(sp)
@@ -6444,31 +7194,22 @@ class MainWindow(QMainWindow):
 
         lp, lpl = panel(tr("Точки восстановления"))
         self.tree_backups = QTreeWidget()
-        self.tree_backups.setHeaderLabels([tr("Дата"), tr("Название"), "ComfyUI", tr("Ноды"), tr("Размер"), ""])
+        self.tree_backups.setHeaderLabels([tr("Дата"), tr("Название"), "ComfyUI", tr("Ноды"), tr("Размер")])
         self.tree_backups.setRootIsDecorated(False)
         self.tree_backups.setAlternatingRowColors(True)
         self.tree_backups.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree_backups.setMinimumHeight(220)
-        h = self.tree_backups.header()
-        h.setStretchLastSection(False)   # иначе всё свободное место уходит последней колонке «Размер»
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
-        fm = self.tree_backups.fontMetrics()
-        # ширина: не меньше заданной (на 100% масштабе), но не меньше текста — чтобы ничего не обрезалось
-        for c, base, sample in ((2, 190, "0.000.00 0000000"), (3, 95, tr("Ноды") + "000"), (4, 110, "000.0 " + tr("ГБ")),
-                                (5, 90, "")):   # последняя пустая колонка — отступ справа
-            h.setSectionResizeMode(c, QHeaderView.Fixed)
-            h.resizeSection(c, max(base, fm.horizontalAdvance(sample) + 36 if sample else base))
-        h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        columns(self, self.tree_backups, "backups", [160, 158, 190, 95, 110], (1,))
+        self.tree_backups.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.tree_backups.itemSelectionChanged.connect(self._update_backup_controls)
         self.lbl_backup_loading = muted("")
         self.lbl_backup_loading.setVisible(False)
         lpl.addWidget(self.lbl_backup_loading)
         self._spin_i = 0
-        self._spin_timer = QTimer(self)
+        self._spin_timer = QTimer(self.lbl_backup_loading)
         self._spin_timer.setInterval(110)
         self._spin_timer.timeout.connect(self._spin_backup_loading)
-        lpl.addWidget(self.tree_backups, 1)
+        adjustable(self, lpl, "backups", self.tree_backups, 1)
         brow = QHBoxLayout()
         self.btn_backup_restore = button(tr("Восстановить…"), self._restore_backup, "Accent")
         self.btn_backup_compare = button(tr("Сравнить"), self._compare_backups)
@@ -6481,6 +7222,7 @@ class MainWindow(QMainWindow):
         brow.addWidget(self.btn_backup_delete)
         lpl.addLayout(brow)
         lay.addWidget(lp, 1)
+        lay.addStretch()
 
         if not hasattr(self, "_backup_timer"):
             self._backup_job = None
@@ -6516,9 +7258,71 @@ class MainWindow(QMainWindow):
         self._set_cfg("backup_dir", "")
         self._refresh_backups()
 
+    @staticmethod
+    def _backup_error(error):
+        if not isinstance(error, backup.BackupError):
+            return str(error)
+        msg = {
+            "lock": tr("Хранилище занято или блокировка недоступна. Проверь доступ и повтори позже."),
+            "partial": tr("Копия неполная. Операция остановлена, старые точки сохранены."),
+            "invalid": tr("Не удалось проверить состав точки или путь сборки."),
+            "changed": tr("Данные изменились. Обнови список и повтори операцию."),
+            "missing": tr("В хранилище отсутствует файл точки."),
+            "damaged": tr("Проверка целостности не пройдена. Файлы сборки не изменены."),
+            "pending": tr("Предыдущее восстановление прервано. Сохрани папку с исходными файлами для ручной проверки."),
+        }
+        return msg.get(error.reason, error.reason) + ("\n" + error.detail if error.detail else "")
+
+    def _preview_retention(self):
+        stale = backup.retention_plan(self._backup_points, self.spin_backup_keep.value())
+        names = [p["id"] + "  " + self._backup_label(p) for p in stale]
+        self.lbl_retention.setVisible(bool(names))
+        self.lbl_retention.setText(tr("При следующей полной копии будут удалены ({0}) — {1}",
+                                     len(names), ", ".join(p["id"] for p in stale[:2]) + ("…" if len(names) > 2 else "")))
+        self.lbl_retention.setToolTip("<pre>" + html.escape("\n".join(names)) + "</pre>")
+
+    def _confirm_backup_limit(self):
+        store, keep = self._backup_store(), int(self.cfg.get("backup_keep", 10))
+        root = self.root
+        if keep and getattr(self, "_backup_list_for", None) != (root, store):
+            # Updates and platform changes can originate outside the backups page.
+            wait = QDialog(self)
+            wait.setWindowTitle(tr("Бэкапы"))
+            layout = QVBoxLayout(wait)
+            layout.addWidget(muted(tr("Обновление списка точек восстановления…")))
+            layout.addWidget(button(tr("Отмена"), wait.reject))
+            bridge = _Bridge()
+            bridge.done.connect(wait.accept)
+            points = []
+            run_in_thread(bridge, None, lambda: points.extend(backup.list_points(store, root)))
+            if wait.exec() != QDialog.Accepted:
+                return None
+        else:
+            points = self._backup_points
+        expired = backup.retention_plan(points, keep)
+        if expired:
+            box = QMessageBox(self)
+            box.setWindowTitle(tr("Очистка хранилища"))
+            box.setTextFormat(Qt.PlainText)
+            names = [p["id"] + "  " + self._backup_label(p) for p in expired]
+            box.setText(tr("При следующей полной копии будут удалены ({0}) — {1}",
+                           len(names), "\n" + "\n".join(names[:4]) + ("\n…" if len(names) > 4 else "")))
+            if len(names) > 4:
+                box.setDetailedText("\n".join(names))
+            box.setInformativeText(tr("Продолжить создание точки?"))
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.setDefaultButton(QMessageBox.No)
+            if box.exec() != QMessageBox.Yes:
+                return None
+        if root != self.root or store != self._backup_store():
+            return None
+        return store, keep, tuple(p["id"] for p in expired)
+
     def _backup_label(self, p):
         reasons = {"manual": "", "before-update": tr("перед обновлением"), "before-restore": tr("перед восстановлением")}
         label = p.get("label") or ""
+        if not backup.complete(p):
+            label = tr("Неполная копия") + " · " + label
         why = reasons.get(p.get("reason", ""), "")
         return " · ".join(x for x in (label, why) if x) or "—"
 
@@ -6542,10 +7346,13 @@ class MainWindow(QMainWindow):
             it = QTreeWidgetItem([created, self._backup_label(p), ver or "—", str(len(nodes)),
                                   fmt_size(self._backup_own_size(st))])
             it.setData(0, Qt.UserRole, p["id"])
-            new = st.get("new_bytes", 0)
-            it.setToolTip(4, tr("Занимает только эта точка: {0} (новые данные, сжатые). Остальное она берёт из предыдущих точек.", fmt_size(self._backup_own_size(st)))
+            if not backup.complete(p):
+                it.setForeground(1, QColor(C["RED"]))
+                it.setToolTip(1, tr("Копия неполная. Восстановление заблокировано. Ошибок — {0}", st.get("errors", 0)))
+            it.setToolTip(4, tr("Записано новых данных — {0}. У точки свой список файлов. Общие данные хранятся один раз, поэтому при удалении освободится другой объём.", fmt_size(self._backup_own_size(st)))
                           + "\n" + tr("Полный размер сборки в точке: {0} (на диске {1}, без сжатия {2})", fmt_size(st.get("bytes", 0)), fmt_size(st.get("disk_bytes", 0)), fmt_size(st.get("bytes", 0))))
             self.tree_backups.addTopLevelItem(it)
+        self._preview_retention()
         self._update_backup_controls()
 
     def _update_backup_controls(self):
@@ -6554,10 +7361,12 @@ class MainWindow(QMainWindow):
         busy = self._backup_job is not None
         n = len(self.tree_backups.selectedItems())
         self.btn_backup_create.setEnabled(not busy and bool(self.root))
-        self.btn_backup_restore.setEnabled(not busy and n == 1)
+        selection = self._selected_backups()
+        self.btn_backup_restore.setEnabled(not busy and len(selection) == 1 and backup.complete(selection[0]))
+        self.spin_backup_keep.setEnabled(not busy)
         self.btn_backup_compare.setEnabled(not busy and n in (1, 2))
         self.btn_backup_delete.setEnabled(not busy and n >= 1)
-        self.btn_backup_cancel.setEnabled(busy and self._backup_job.get("kind") == "create")
+        self.btn_backup_cancel.setEnabled(busy and self._backup_job.get("kind") in ("create", "restore"))
         self.backup_bar.setVisible(busy)
         if not busy:
             self.lbl_backup_progress.setText("")
@@ -6587,6 +7396,7 @@ class MainWindow(QMainWindow):
             return
         self._set_backup_loading(False)
         if error is None:
+            self._backup_list_for = (self.root, self._backup_store())
             self._backup_points = result
             self._render_backups()
             self._update_backup_store_label()
@@ -6602,6 +7412,9 @@ class MainWindow(QMainWindow):
         root = self.root
         self._backup_estimate_seq += 1
         seq = self._backup_estimate_seq
+        if getattr(self, "_backup_list_for", None) != (root, store):
+            self._backup_points = []
+            self._render_backups()
         if hasattr(self, "lbl_backup_estimate"):
             self.lbl_backup_estimate.setText(tr("Считаю размер новой точки…"))
 
@@ -6631,7 +7444,7 @@ class MainWindow(QMainWindow):
         color = C["GREEN"] if ok else C["RED"]
         disk = (tr("Диск {0}: свободно {1}", anchor, fmt_size(free)) if free is not None else tr("Свободное место неизвестно"))
         self.lbl_backup_estimate.setText(
-            html.escape(tr("Сейчас в сборке {0} файлов, {1}. Новая точка запишет примерно {2} новых данных ({3} файлов) до сжатия — на диске они займут меньше, а неизменённые файлы берутся из прошлых точек.",
+            html.escape(tr("В сборке {0} файлов, {1}. Новых данных до сжатия примерно {2} ({3} файлов). Неизменённые файлы уже есть в общем хранилище.",
                            est["files"], fmt_size(est["bytes"]), fmt_size(need), est["new_files"]))
             + f'<br><span style="color:{color}">● ' + html.escape(disk)
             + (" · " + html.escape(tr("места может не хватить")) if not ok else "") + "</span>")
@@ -6658,6 +7471,10 @@ class MainWindow(QMainWindow):
         text = job["text"]
         if text == "scan":
             text = tr("подсчёт файлов…")
+        elif text == "verify":
+            text = tr("проверка целостности…")
+        elif text == "safety":
+            text = tr("страховочная копия…")
         elif text == "summary":
             text = tr("сохраняю список файлов…")
         self.lbl_backup_progress.setText(f"{what} · {int(job['frac'] * 100)}% · {text}")
@@ -6677,6 +7494,9 @@ class MainWindow(QMainWindow):
             self._backup_job["cancel"] = True
 
     def _backup_ready(self, what):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         if not self.root:
             QMessageBox.warning(self, APP_TITLE, tr('Сборка ComfyUI не найдена.'))
             return False
@@ -6689,23 +7509,39 @@ class MainWindow(QMainWindow):
         return True
 
     def _make_backup(self, label, reason, on_done):
-        root, store = self.root, self._backup_store()
-        keep = int(self.cfg.get("backup_keep", 10))
+        root = self.root
+        args = self._confirm_backup_limit()
+        if args is None:
+            return False
+        store, keep, expected = args
         self.console.system(tr("Создаю точку восстановления: {0}", store))
-        self._start_backup_job("create", lambda say, cancel: backup.create(root, store, label=label, reason=reason,
-                                                                           keep=keep, progress=say, cancel=cancel), on_done)
+        self._start_backup_job("create", lambda say, cancel: backup.create(
+            root, store, label=label, reason=reason, keep=keep,
+            expected_prune=expected, progress=say, cancel=cancel), on_done)
+        return True
 
     def _report_backup(self, result, error):
         if error is not None:
-            msg = tr("Создание точки отменено.") if isinstance(error, backup.Cancelled) else tr("Не удалось создать точку: {0}", error)
+            msg = tr("Создание точки отменено.") if isinstance(error, backup.Cancelled) else tr("Не удалось создать точку: {0}", self._backup_error(error))
             self.console.system(msg, error=not isinstance(error, backup.Cancelled))
+            if not isinstance(error, backup.Cancelled):
+                QMessageBox.warning(self, APP_TITLE, msg)
             return False
         st = result["stats"]
+        if not backup.complete(result):
+            msg = tr("Копия неполная. Операция остановлена, старые точки сохранены.")
+            self.console.system(msg, error=True)
+            for detail in result.get("errors", [])[:20]:
+                self.console.system(detail, error=True)
+            QMessageBox.warning(self, APP_TITLE, msg)
+            return False
+        if result.get("cleanup_deferred"):
+            msg = tr("Очистка отложена. Проверь список точек и доступ к хранилищу.")
+            self.console.system(msg + " " + result["cleanup_deferred"], error=True)
+            QMessageBox.warning(self, APP_TITLE, msg)
         self.console.system(tr("Точка восстановления создана: {0} файлов, {1}; новых данных {2} (на диске {3}).",
                                st["files"], fmt_size(st["bytes"]), fmt_size(st["new_bytes"]),
                                fmt_size(st.get("stored_bytes", st["new_bytes"]))))
-        if st.get("errors"):
-            self.console.system(tr("Не удалось прочитать файлов: {0} — они не попали в точку.", st["errors"]), error=True)
         return True
 
     def _create_backup(self):
@@ -6715,8 +7551,8 @@ class MainWindow(QMainWindow):
         if free is not None and need > free and QMessageBox.question(
                 self, APP_TITLE, tr("Места на диске может не хватить. Всё равно создать точку?")) != QMessageBox.Yes:
             return
-        self._make_backup(self.edit_backup_label.text().strip(), "manual", self._report_backup)
-        self.edit_backup_label.clear()
+        if self._make_backup(self.edit_backup_label.text().strip(), "manual", self._report_backup):
+            self.edit_backup_label.clear()
 
     def _backup_before_update(self, cont):
         """Галочка на вкладке «Обновления»: сначала точка, потом cont(). True — обновление отложено до конца бэкапа."""
@@ -6725,9 +7561,13 @@ class MainWindow(QMainWindow):
         if not self._backup_ready("create"):
             return True
 
+        target = self.operations.target
+
         def done(result, error):
             ok = self._report_backup(result, error)
-            if not ok and QMessageBox.question(self, APP_TITLE, tr("Точку восстановления создать не удалось. Обновить без неё?")) != QMessageBox.Yes:
+            if not ok:
+                return
+            if self.operations.target != target:
                 return
             self._backup_bypass = True
             try:
@@ -6747,7 +7587,12 @@ class MainWindow(QMainWindow):
         pts = self._selected_backups()
         if len(pts) != 1 or not self._backup_ready("restore"):
             return
+        request = ops.Request(self.operations.target)
         p = pts[0]
+        if not backup.complete(p):
+            return
+        root, store, pid = self.root, self._backup_store(), p["id"]
+        keep = int(self.cfg.get("backup_keep", 10))
         dlg = QDialog(self)
         dlg.setWindowTitle(tr("Восстановление"))
         dlg.setMinimumWidth(560)
@@ -6766,6 +7611,10 @@ class MainWindow(QMainWindow):
         save_first = QCheckBox(tr("Сначала сохранить текущее состояние как точку"))
         save_first.setChecked(True)
         v.addWidget(save_first)
+        if backup.retention_plan(self._backup_points, keep):
+            note = muted(tr("Страховочная копия временно превысит лимит. При откате старые точки сохранятся."), True)
+            save_first.toggled.connect(note.setVisible)
+            v.addWidget(note)
         v.addWidget(muted(tr("Файлы, которых не было в точке (например, новые ноды), не удаляются, а переносятся в папку trash хранилища. Модели, input и output не затрагиваются."), True))
         row = QHBoxLayout()
         row.addStretch()
@@ -6775,15 +7624,24 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         if dlg.exec() != QDialog.Accepted:
             return
+        if request.target != self.operations.target or not self._backup_ready("restore"):
+            return
         areas = tuple(a for a, c in checks.items() if c.isChecked())
         if not areas:
             return
-        root, store = self.root, self._backup_store()
+        if root != self.root or store != self._backup_store():
+            return
+        insure = save_first.isChecked()
 
         def restore_done(result, error):
-            if error is not None:
-                self.console.system(tr("Восстановление не удалось: {0}", error), error=True)
-                QMessageBox.warning(self, APP_TITLE, tr("Восстановление не удалось: {0}", error))
+            if isinstance(error, backup.Cancelled):
+                self.console.system(tr("Отмена"))
+                return
+            if error is not None or result.get("damaged"):
+                msg = (tr("Восстановление не удалось: {0}", self._backup_error(error)) if error is not None
+                       else tr("Проверка целостности не пройдена. Файлы сборки не изменены."))
+                self.console.system(msg, error=True)
+                QMessageBox.warning(self, APP_TITLE, msg)
                 return
             self.console.system(tr("Восстановлено: заменено файлов {0}, перенесено в trash {1}.", result["written"], result["moved"]))
             if result["trash"]:
@@ -6793,20 +7651,31 @@ class MainWindow(QMainWindow):
             if result["errors"]:
                 QMessageBox.warning(self, APP_TITLE, tr("Не удалось заменить файлов: {0}. Список — в консоли. Закрой программы, которые могут их держать, и повтори восстановление.", len(result["errors"])))
             else:
-                QMessageBox.information(self, APP_TITLE, tr("Сборка восстановлена."))
+                msg = tr("Сборка восстановлена.")
+                if result.get("safety"):
+                    msg += "\n" + tr("Страховочная точка — {0}", result["safety"]["id"])
+                if result.get("deferred"):
+                    msg += "\n" + tr("Лимит временно превышен. Очистка отложена до следующей полной копии.")
+                QMessageBox.information(self, APP_TITLE, msg)
             self.refresh_nodes()
 
-        def start_restore(_result=None, _error=None):
-            if _error is not None and not self._report_backup(_result, _error):
-                if QMessageBox.question(self, APP_TITLE, tr("Не удалось сохранить текущее состояние. Восстановить без этого?")) != QMessageBox.Yes:
-                    return
-            self.console.system(tr("Восстанавливаю сборку из точки {0}…", p["id"]))
-            self._start_backup_job("restore", lambda say, cancel: backup.restore(root, store, p["id"], areas, progress=say),
-                                   restore_done)
-        if save_first.isChecked():
-            self._make_backup("", "before-restore", lambda r, e: (self._report_backup(r, e) if e is None else None, start_restore(r, e)))
-        else:
-            start_restore()
+        job = self.operations.begin_maintenance(self.operations.owner, ops.RESTORE, request)
+        if not job.job_id:
+            self.console.system(tr('Дождись окончания текущей операции.'), error=True)
+            return
+
+        def finished(result, error):
+            self.operations.finish(job, failed=error is not None or bool(result["errors"]))
+            restore_done(result, error)
+
+        self.console.system(tr("Восстанавливаю сборку из точки {0}…", pid))
+        try:
+            self._start_backup_job("restore", lambda say, cancel: backup.restore(
+                root, store, pid, areas, progress=say, cancel=cancel, save_first=insure,
+                keep=keep, own_build=True), finished)
+        except Exception:
+            self.operations.finish(job, failed=True)
+            raise
 
     def _compare_backups(self):
         pts = self._selected_backups()
@@ -6856,11 +7725,9 @@ class MainWindow(QMainWindow):
         store = self._backup_store()
 
         def work(say, cancel):
-            for p in pts:
-                backup.delete_point(store, p["id"], collect=False)
-            return backup.gc(store)
+            return backup.delete_points(store, [p["id"] for p in pts])
         self._start_backup_job("delete", work, lambda freed, e: self.console.system(
-            tr("Удалено точек: {0}, освобождено {1}.", len(pts), fmt_size(freed or 0)) if e is None else tr("Ошибка удаления: {0}", e), error=e is not None))
+            tr("Удалено точек: {0}, освобождено {1}.", len(pts), fmt_size(freed or 0)) if e is None else tr("Ошибка удаления: {0}", self._backup_error(e)), error=e is not None))
 
     # ── страница: настройки ──
     def _page_settings(self):
@@ -6878,6 +7745,9 @@ class MainWindow(QMainWindow):
         self.lbl_root = QLabel()
         rl.addWidget(self.lbl_root)
         lay.addWidget(rp)
+        self.disk_settings = DiskSettings(self, tr)
+        lay.addWidget(self.disk_settings)
+        lay.addWidget(self.api.settings())
 
         brp, brl = panel(tr("Браузер для ComfyUI"))
         brow = QHBoxLayout()
@@ -6976,8 +7846,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(fp)
 
         tp, tl = panel(tr("Оформление"))
-        trow = QHBoxLayout()
-        trow.setSpacing(10)
         self.theme_buttons = {}
         tg = QButtonGroup(page)
         tg.setExclusive(True)
@@ -6987,8 +7855,8 @@ class MainWindow(QMainWindow):
             card.clicked.connect(lambda _=False, t=tid: self.set_theme(t))
             tg.addButton(card)
             self.theme_buttons[tid] = card
-            trow.addWidget(card, 1)
-        tl.addLayout(trow)
+        self.theme_grid = ThemeGrid(self.theme_buttons.values())
+        tl.addWidget(self.theme_grid)
         tl.addWidget(muted(tr("Тема применяется сразу и запоминается.")))
         lay.addWidget(tp)
 
@@ -7060,8 +7928,11 @@ class MainWindow(QMainWindow):
             self.cb_platform.addItem(label, key)
         self.btn_platform.setEnabled(self.cb_platform.count() > 0)
 
+    def _service_busy(self):
+        return bool(getattr(getattr(getattr(self,"api",None),"maintenance",None),"writer",None))
+
     def _platform_busy(self):
-        return bool(self.running or self.tasks.busy or self.dl_tasks.busy or self.transferring or getattr(self, "_backup_job", None))
+        return bool(self._service_busy() or self.running or self.tasks.busy or self.dl_tasks.busy or self.transferring or getattr(self, "_backup_job", None))
 
     def _open_platform_dialog(self):
         target = self.cb_platform.currentData()
@@ -7266,6 +8137,9 @@ class MainWindow(QMainWindow):
     def _set_cfg(self, key, value):
         self.cfg[key] = value
         save_config(self.cfg)
+        if key == "backup_dir":
+            self.disk_monitor.configure()
+            self.disk_settings.sync()
 
     def _open_dir(self, path: Path):
         path = Path(path)
@@ -7342,6 +8216,7 @@ class MainWindow(QMainWindow):
         self.cfg["port"] = self.spin_port.value()
         self.cfg["auto_browser"] = self.chk_browser.isChecked()
         self.cfg["extra_args"] = self.edit_extra.text()
+        self.cfg["upload_mib"] = self.spin_upload.value()
         for key, chk in self._flag_checks():
             self.cfg[key] = chk.isChecked()
         self.chk_arg_legacy.setEnabled(self.chk_arg_manager.isChecked())
@@ -7380,10 +8255,12 @@ class MainWindow(QMainWindow):
         self._select_preset(CUSTOM)
 
     # ── команда ──
-    def build_args(self):
-        o = self.current_options()
+    def build_args(self, options=None):
+        o = self.current_options() if options is None else options
         args = ["-s", os.path.join("ComfyUI", "main.py"), "--windows-standalone-build", "--disable-auto-launch"]
         flags = dict(self._flag_checks())
+        if "arg_upload" in flags and flags["arg_upload"].isChecked():
+            args.extend(["--max-upload-size",str(self.spin_upload.value())])
         for key, fl in LAUNCH_FLAGS:
             if flags[key].isChecked() and (key != "arg_manager_legacy" or flags["arg_manager"].isChecked()):
                 args += fl
@@ -7415,11 +8292,72 @@ class MainWindow(QMainWindow):
                 args += extra.split()
         return args
 
+    def public_preset(self, index):
+        name = self.cb_preset.itemData(index)
+        if index == self.cb_preset.count()-1:
+            return "custom", "custom"
+        if name in BUILTIN_PRESETS:
+            return name, "builtin"
+        # Opaque, stable even if another saved profile is deleted or reordered.
+        data = json.dumps([name, self.cfg.get("user_presets", {}).get(name)], sort_keys=True)
+        return "profile-" + hashlib.sha256(data.encode()).hexdigest()[:16], "user"
+
+    def requested_launch(self, params):
+        from nd_runtime import Launch
+        index = self.cb_preset.currentIndex()
+        if "profile" in params:
+            index = next((i for i in range(self.cb_preset.count())
+                          if self.public_preset(i)[0] == params["profile"]), -1)
+        if index < 0 or (index == self.cb_preset.count()-1 and index != self.cb_preset.currentIndex()):
+            raise ValueError("unknown_profile")
+        name = self.cb_preset.itemData(index)
+        if index == self.cb_preset.currentIndex():
+            options = self.current_options()
+        else:
+            saved = BUILTIN_PRESETS.get(name, self.cfg.get("user_presets", {}).get(name))
+            if not isinstance(saved, dict) or set(saved) - DEFAULT_OPTIONS.keys():
+                raise ValueError("invalid_profile")
+            options = {**DEFAULT_OPTIONS, **saved}
+        if "preview" in params:
+            options["preview"] = params["preview"]
+        if "reserve_vram_mib" in params:
+            options["reserve_vram"] = params["reserve_vram_mib"]/1024
+        for key, modes in (("vram", VRAM_MODES), ("attention", ATTENTION_MODES), ("preview", PREVIEW_MODES)):
+            if options[key] not in [v for _,v in modes]:
+                raise ValueError("invalid_profile")
+        if (type(options["reserve_vram"]) not in (int,float) or options["reserve_vram"] not in RESERVE_VRAM_STEPS
+                or any(type(options[k]) is not bool for k,v in DEFAULT_OPTIONS.items() if type(v) is bool)):
+            raise ValueError("invalid_profile")
+        if not is_root(self.root) or not self.python_exe.is_file() or not (self.root/"ComfyUI/main.py").is_file():
+            raise ValueError("build_unavailable")
+        port = self.spin_port.value()
+        if port in (17863, self.api.port) or not 1024 <= port <= 65535:
+            raise ValueError("invalid_port")
+        argv = tuple(self.build_args(options))
+        if not self.safe_control_args(argv, port):
+            raise ValueError("conflicting_arguments")
+        return Launch(self.public_preset(index)[0], port, argv, options)
+
+    @staticmethod
+    def safe_control_args(argv, port):
+        # Keep locally configured extra options, but never let them redirect control or auto-open a browser.
+        if not valid_upload(argv):
+            return False
+        ports = [i for i,a in enumerate(argv) if a.split("=",1)[0] == "--port"]
+        if ports and (len(ports) != 1 or list(argv[ports[0]:ports[0]+2]) != ["--port",str(port)]):
+            return False
+        return not any(a.split("=",1)[0] in ("--auto-launch","--enable-agent",
+                                             "--tls-keyfile","--tls-certfile") for a in argv)
+
     def command_text(self):
         parts = [os.path.join("python_embeded", "python.exe")] + self.build_args()
         return " ".join(f'"{p}"' if " " in p else p for p in parts)
 
     def update_command(self):
+        if hasattr(self,"upload_state") and hasattr(self,"edit_extra"):
+            argv=self.build_args()
+            current=getattr(self,"_active_launch",None) if self.running else None
+            self.upload_state.setText(upload_caption(argv,current.argv if current else None))
         if hasattr(self, "lbl_cmd"):
             self.lbl_cmd.setText(self.command_text())
 
@@ -7468,40 +8406,110 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
+    def _operation_busy(self, operation):
+        if self._service_busy() or self.running or self.tasks.busy or self.transferring:
+            return True
+        if operation == ops.RESTORE and self.dl_tasks.busy:
+            return True
+        backup_job = getattr(self, "_backup_job", None)
+        return bool(backup_job and (operation != ops.START or backup_job["kind"] == "restore"))
+
     def start_comfy(self):
-        if not self.root:
+        if not valid_upload(self.build_args()):
+            QMessageBox.warning(self,APP_TITLE,tr("Проверьте --max-upload-size. Укажите один положительный лимит в МБ."))
+            return
+        result = self.operations.start(self.operations.owner, ops.Request(self.operations.target))
+        if result.state in ("no_build", "wrong_target"):
             QMessageBox.warning(self, APP_TITLE, tr('Сначала укажи папку сборки ComfyUI в настройках.'))
             self.go("settings")
-            return
-        if self.running or self.tasks.busy or self.transferring:
-            return
-        o = self.current_options()
+        elif result.state == "busy":
+            self.console.system(tr('Дождись окончания текущей операции.'), error=True)
+        return result
+
+    def _schedule_start(self, delay):
+        target = self.operations.target
+
+        def start_if_current():
+            if self.operations.target == target:
+                self.start_comfy()
+
+        QTimer.singleShot(delay, start_if_current)
+
+    def _launch_comfy(self, job):
+        from nd_runtime import Launch
+        from nd_runtime_boot import controlled_args
+        self._quiet_run = job.launch is not None
+        self._run_identity = self._verified_owner = self._shutdown_ack = None
+        self._cooperative = bool(getattr(getattr(self, "api", None), "listener", None))
+        self._shutdown_ticket = None
+        self._shutdown_channel = "pending" if self._cooperative else None
+        self._run_findings = {}
+        self._run_events, self._run_imports = [], {}
+        run_event(self._run_events, "launch")
+        o = job.launch.options if self._quiet_run else self.current_options()
         if o["attention"] == "--use-sage-attention" and not self.has_package("sageattention"):
             self.console.system(tr('SageAttention не найден в python_embeded — ComfyUI может не запуститься. Поставь его или выбери другой Attention.'), error=True)
         if o["attention"] == "--use-flash-attention" and not self.has_package("flash_attn"):
             self.console.system(tr('flash_attn не найден в python_embeded — ComfyUI может не запуститься.'), error=True)
         self._clear_generation_progress()
-        self._ensure_example_image()
-        self.console.system(tr('Запуск: ') + self.command_text())
+        if not self._quiet_run:
+            self._ensure_example_image()
+        self.console.system(tr('Запуск: ') + (" ".join(job.launch.argv) if self._quiet_run else self.command_text()))
         dec = codecs.getincrementaldecoder("utf-8")("replace")
         p = QProcess(self)
         p.setProgram(str(self.python_exe))
-        p.setArguments(self.build_args())
+        args = list(job.launch.argv) if self._quiet_run else self.build_args()
+        self._active_launch = job.launch
+        if not self._quiet_run and hasattr(self, "cb_preset"):
+            self._active_launch = Launch(self.public_preset(self.cb_preset.currentIndex())[0],
+                                         self.spin_port.value(), tuple(args), o)
+        self._launch_yaml = resolution.signature(Path(self.root) / "ComfyUI")
+        self._run_flags = safe_flags(args)
+        self.upload_state.setText(upload_caption(args,args))
+        p.setArguments(controlled_args(args) if self._cooperative else args)
         p.setWorkingDirectory(str(self.root))
-        p.setProcessEnvironment(make_env())
+        import nd_editor
+        env=make_env()
+        if getattr(self, "api", None) and self.api.listener:
+            self.api.prepare_editor(launching=True)
+        self._editor_key=nd_editor.session(Path(self.root),env)
+        p.setProcessEnvironment(env)
         p.setProcessChannelMode(QProcess.MergedChannels)
-        p.readyReadStandardOutput.connect(lambda: self.console.feed(dec.decode(bytes(p.readAllStandardOutput())), "comfy"))
-        p.finished.connect(self._on_comfy_finished)
-        p.errorOccurred.connect(self._on_comfy_error)
+
+        def read_output():
+            if self.proc is p:
+                self.console.feed(dec.decode(bytes(p.readAllStandardOutput())), "comfy")
+
+        p.readyReadStandardOutput.connect(read_output)
+        if self._active_launch:
+            def capture_identity():
+                import psutil
+                from nd_runtime_io import identity
+                if self.proc is p:
+                    try:
+                        self._run_identity = identity(int(p.processId()))
+                    except psutil.Error:
+                        pass
+            p.started.connect(capture_identity)
+        p.finished.connect(read_output)  # Drain the final acknowledgement before dropping this process.
+        p.finished.connect(lambda code, status: self._on_comfy_finished(p, code, status))
+        p.errorOccurred.connect(lambda err: self._on_comfy_error(p, err))
+        self.console.reset_stream("comfy")
+        self._runtime_job = job
+        self._stop_requested = False
         self.proc = p
         self.server_url = None
         p.start()
-        self.set_status("starting")
-        self.go("console")
+        # On Windows FailedToStart can arrive before start() returns.
+        if self.proc is p and self.server_url is None:
+            self.set_status("starting")
+        if not self._quiet_run:
+            self.go("console")
 
     def stop_comfy(self):
         if self.running:
             self.console.system(tr('Останавливаю ComfyUI…'))
+            self._stop_requested = True
             self.proc.kill()
 
     def restart_comfy(self):
@@ -7609,7 +8617,15 @@ class MainWindow(QMainWindow):
             self._set_cfg("browser", os.path.normpath(f))
             self._fill_browsers()
 
-    def _on_comfy_finished(self, code, _status=None):
+    def _on_comfy_finished(self, process, code, _status=None):
+        if process is not self.proc:
+            return
+        self._last_exit_code = code
+        run_event(self._run_events, "stopped")
+        if code and not self._stop_requested and not self.server_url:
+            observe_line(self._run_findings, self._run_events, self._run_imports, "failed to start")
+        self.operations.finish(self._runtime_job, failed=bool(code) and not self._stop_requested)
+        self._runtime_job = None
         self._clear_generation_progress()
         self.console.system(tr('ComfyUI остановлен (код {0})', code))
         self.proc = None
@@ -7617,31 +8633,47 @@ class MainWindow(QMainWindow):
         self.set_status("stopped")
         if self._restart_pending:
             self._restart_pending = False
-            QTimer.singleShot(500, self.start_comfy)
+            self._schedule_start(500)
+        elif hasattr(self, "packages"):
+            self.packages.stopped()
 
-    def _on_comfy_error(self, err):
-        if err == QProcess.FailedToStart:
+    def _on_comfy_error(self, process, err):
+        if process is self.proc and err == QProcess.FailedToStart:
+            observe_line(self._run_findings, self._run_events, self._run_imports, "failed to start")
+            self.operations.finish(self._runtime_job, failed=True)
+            self._runtime_job = None
             self._clear_generation_progress()
             self.console.system(tr('Не удалось запустить {0}', self.python_exe), error=True)
             self.proc = None
+            self.server_url = None
+            self._restart_pending = False
             self.set_status("stopped")
 
     def _on_line(self, line, source):
         if source != "comfy":
             return
+        if line.startswith("ND_CONTROL "):
+            self.api.runtime.message(line.strip())
+            return
+        if getattr(self, "_run_findings", None) is not None:
+            observe_line(self._run_findings, self._run_events, self._run_imports, line)
         low = line.lower()
         if "got prompt" in low:
             self._clear_generation_progress()
         elif any(marker in low for marker in ("prompt executed", "processing interrupted", "exception during processing")):
             self._progress_hide.start(1500)
         m = re.search(r"To see the GUI go to:\s*(\S+)", line)
-        if m:
-            url = m.group(1).replace("0.0.0.0", "127.0.0.1").replace("[::]", "127.0.0.1")
+        # --listen reports one URL per interface. Only the first marks this run ready.
+        quiet = getattr(self, "_quiet_run", False)
+        if (m and self.server_url is None and self.running and not self._stop_requested
+                and (not quiet or not self.api.listener)):
+            url = m.group(1).replace("0.0.0.0", "127.0.0.1").replace("[::]", "[::1]")
             if not url.startswith("http"):
                 url = "http://" + url
             self.server_url = url
+            self.operations.ready(self._runtime_job)
             self.set_status("running")
-            if self.chk_browser.isChecked():
+            if not quiet and self.chk_browser.isChecked():
                 self.open_browser()
 
     def _clear_generation_progress(self):
@@ -7661,6 +8693,9 @@ class MainWindow(QMainWindow):
 
     # ── обновления ──
     def _ensure_idle(self, what=None):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         what = what or tr("обновлять файлы")
         if not self.root:
             QMessageBox.warning(self, APP_TITLE, tr('Сборка ComfyUI не найдена.'))
@@ -7751,7 +8786,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, APP_TITLE, str(exc))
             return
-        self.tasks.run(tr('Обновление ComfyUI'), steps)
+        self.tasks.run(tr('Обновление ComfyUI'), steps, operation=ops.UPDATE)
 
     def example_source(self):
         """Картинка для подмены: своя (если выбрана и на месте) или встроенный логотип."""
@@ -7793,6 +8828,8 @@ class MainWindow(QMainWindow):
         return None
 
     def refresh_nodes(self):
+        if hasattr(self, "packages") and self.packages.isVisible():
+            self.packages.refresh()
         self.tree.clear()
         git = find_git(self.root)
         self.lbl_git.setText(tr('<span style="color:{0}">● Git найден</span>', C["GREEN"]) if git
@@ -7824,61 +8861,20 @@ class MainWindow(QMainWindow):
         return [Path(it.data(0, Qt.UserRole)) for it in self.tree.selectedItems()]
 
     def update_nodes(self, all_nodes):
-        if not self._ensure_idle():
-            return
-        git = find_git(self.root)
-        if not git:
-            QMessageBox.warning(self, APP_TITLE, tr('Git не найден. Установи Git for Windows (git-scm.com) и перезапусти лаунчер.'))
-            return
-        dirs = list_node_dirs(self.comfy) if all_nodes else self._selected_nodes()
-        dirs = [d for d in dirs if (d / ".git").exists() and not d.name.endswith(".disabled")]
-        if not dirs:
-            QMessageBox.information(self, APP_TITLE, tr('Нет включённых нод с git для обновления.') if all_nodes
-                                    else tr('Выбери в списке ноды для обновления.'))
-            return
-        steps = [(f"git pull · {d.name}", git, ["pull", "--ff-only"], d) for d in dirs]
-        if self.chk_deps.isChecked():
-            steps += self._deps_steps(dirs)
-        try:
-            steps += self._post_update_steps("nodes")
-        except ValueError as exc:
-            QMessageBox.warning(self, APP_TITLE, str(exc))
-            return
-        self.tasks.run(tr('Обновление кастом-нод ({0})', len(dirs)), steps)
+        dirs = list_node_dirs(self.comfy) if all_nodes and self.root else self._selected_nodes()
+        self.packages.batch("update", [p for p in dirs if (p / ".git").exists() and not p.name.endswith(".disabled")])
 
     def _deps_steps(self, dirs):
         return [(f"pip · {d.name}", self.python_exe, ["-s", "-m", "pip", "install", "-r", "requirements.txt"], d)
-                for d in dirs if (d / "requirements.txt").exists() and not d.name.endswith(".disabled")]
+                for d in dirs if (d / "requirements.txt").is_file()]
 
     def install_node_deps(self):
-        if not self._ensure_idle():
-            return
-        dirs = self._selected_nodes() or list_node_dirs(self.comfy)
-        steps = self._deps_steps(dirs)
-        if not steps:
-            QMessageBox.information(self, APP_TITLE, tr('У выбранных нод нет requirements.txt.'))
-            return
-        self.tasks.run(tr('Установка зависимостей нод'), steps)
+        if self.root:
+            dirs = self._selected_nodes() or list_node_dirs(self.comfy)
+            self.packages.batch("deps", [p for p in dirs if (p / "requirements.txt").is_file() and not p.name.endswith(".disabled")])
 
     def toggle_nodes(self):
-        if self.running:
-            QMessageBox.information(self, APP_TITLE, tr('Останови ComfyUI, чтобы включать и выключать ноды.'))
-            return
-        sel = self._selected_nodes()
-        if not sel:
-            QMessageBox.information(self, APP_TITLE, tr('Выбери ноды в списке.'))
-            return
-        for d in sel:
-            target = d.with_name(node_base_name(d.name)) if d.name.endswith(".disabled") \
-                else d.with_name(d.name + ".disabled")
-            try:
-                d.rename(target)
-                state = tr('Отключена') if target.name.endswith(".disabled") else tr('Включена')
-                self.console.system(f"{state}: {node_base_name(d.name)}")
-            except Exception as e:
-                self.console.system(tr('Не удалось переименовать {0}: {1}', d.name, e), error=True)
-        self.refresh_nodes()
-        self._refresh_src_status()
+        self.packages.batch("toggle", self._selected_nodes())
 
     def _on_task_started(self, title):
         self.console.system(f"━━ {title} ━━")
@@ -7914,15 +8910,19 @@ class MainWindow(QMainWindow):
         if not urls:
             QMessageBox.information(self, APP_TITLE, tr('Вставь ссылку на репозиторий ноды.'))
             return
-        if not self._ensure_idle(tr('устанавливать ноды')):
+        if self.packages.defer(self.install_nodes) or not self._ensure_idle(tr('устанавливать ноды')):
             return
         bad = [u for u in urls if not parse_repo_url(u)]
         if bad:
             QMessageBox.warning(self, APP_TITLE, tr('Эти строки не похожи на ссылки на репозиторий:\n\n') + "\n".join(bad))
             return
         git = find_git(self.root)
-        cn = self.comfy / "custom_nodes"
-        cn.mkdir(parents=True, exist_ok=True)
+        try:
+            nodes.ensure_stopped(self.root)
+            cn = nodes.folder(self.root, create=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_TITLE, tr(str(exc)))
+            return
         have = self._current_node_names()
         steps, targets, skipped, seen = [], [], [], set()
         for u in urls:
@@ -7932,21 +8932,16 @@ class MainWindow(QMainWindow):
                 continue
             seen.add(key)
             dest = cn / info["name"]
-            if key in have or dest.exists():
+            if key in have or os.path.lexists(dest):
                 skipped.append(info["name"])
                 continue
-            if git:
-                args = ["clone", "--progress", "--recursive"] + (["-b", info["branch"]] if info["branch"] else []) + [info["clone"], str(dest)]
-                steps.append((f"git clone · {info['name']}", git, args, cn))
-            elif info["zip"]:
-                steps.append((tr('Скачивание архива · {0}', info['name']), self.python_exe,
-                              ["-s", "-c", ZIP_INSTALL_SCRIPT, info["zip"], str(dest)], cn))
-            else:
+            if not git and not info["zip"]:
                 skipped.append(tr('{0} (нужен Git — это не GitHub)', info['name']))
                 continue
-            if self.chk_install_deps.isChecked():
-                steps.append(lambda d=dest: self._post_install_steps(d))
+            info["published"] = False
+            steps.append(lambda package=info, path=dest: self._stage_node(package, path, git, install_deps))
             targets.append((info, dest))
+        install_deps = self.chk_install_deps.isChecked()
         if skipped:
             self.console.system(tr('Пропущено (уже установлено или нужен Git): ') + ", ".join(skipped))
         if not targets:
@@ -7956,6 +8951,36 @@ class MainWindow(QMainWindow):
             self.console.system(tr('Git не найден — ноды скачиваются архивом. Обновлять их через лаунчер не получится.'), error=True)
         steps.append(lambda t=targets: self._finish_install(t))
         self.tasks.run(tr('Установка нод ({0})', len(targets)), steps)
+
+    def _stage_node(self, info, dest, git, deps):
+        root = self.root
+        cn = nodes.folder(root)
+        if dest.parent != cn:
+            raise ValueError(tr("Папка или сборка изменилась. Обнови список."))
+        nodes.unused(cn, dest.name)
+        store = nodes.local(root, nodes.BIN)
+        store.mkdir(exist_ok=True)
+        nodes.directory(store)
+        fresh = store / ("new-" + nodes.uuid4().hex)
+        if git:
+            args = ["clone", "--progress", "--recursive"] + (["-b", info["branch"]] if info["branch"] else [])
+            command = ("git clone · " + dest.name, git, args + ["--", info["clone"], str(fresh)], store)
+        else:
+            command = (tr("Скачивание архива · {0}", dest.name), self.python_exe,
+                       ["-s", "-c", ZIP_INSTALL_SCRIPT, info["zip"], str(fresh)], store)
+        before = self.tasks.errors
+        def publish():
+            if self.tasks.errors != before:
+                return
+            nodes.directory(nodes.local(root, nodes.BIN))
+            nodes.inspect_tree(fresh)
+            nodes.unused(nodes.folder(root), dest.name)
+            fresh.rename(dest)
+            info["published"] = True
+            if deps:
+                return self._post_install_steps(dest)
+        info["published"] = False
+        return [command, publish]
 
     # ── установка воркфлоу «под ключ» ──
     def _pick_workflows(self):
@@ -7990,36 +9015,10 @@ class MainWindow(QMainWindow):
         self.go("workflows")
         WorkflowInstallDialog(self, bundle).exec()
 
-    def _model_bases(self):
-        """[(путь папки модели по ключу) функции] — корни моделей: сборка и extra_model_paths.yaml."""
-        roots = [dict(label=tr("Эта сборка"), base=self.comfy / "models", folders={})]
-        for r in getattr(self, "dl_roots", []):
-            roots.append(dict(label=r["name"], base=Path(r["base"]), folders={k.lower(): Path(p) for k, p in r["folders"]}))
-        return roots
-
-    def _model_exists(self, folder, name):
-        rel = name.replace("\\", "/")
-        for r in self._model_bases():
-            d = r["folders"].get(folder.lower()) or (r["base"] / folder)
-            if (d / rel).is_file():
-                return True
-        return False
-
     def _llm_roots(self):
-        out = []
-        for r in self._model_bases():
-            d = r["folders"].get("llm") or (r["base"] / "LLM")
-            if r["folders"] and "llm" not in r["folders"]:
-                continue
-            out.append((r["label"], d))
-        return out
-
-    def _model_dest(self, folder, name):
-        folders, external = self._current_root_folders()
-        d = next((Path(p) for k, p in folders if k.lower() == folder.lower()), None)
-        if d is None:
-            d = self.comfy / "models" / folder
-        return d / name.replace("\\", "/")
+        return [(tr("Эта сборка"), self.comfy / "models" / "LLM")] + [
+            (r["name"], Path(p)) for r in getattr(self, "dl_roots", [])
+            for k, p in r["folders"] if k.lower() == "llm"]
 
     def _checkout_steps(self, git, dest, ver, vers=()):
         """Версия из воркфлоу. Если разные узлы одной ноды записали разные версии, ставим самую новую из найденных:
@@ -8069,14 +9068,21 @@ class MainWindow(QMainWindow):
         return run
 
     def _run_workflow_install(self, targets, deps, models, repair=()):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         git = find_git(self.root)
-        cn = self.comfy / "custom_nodes"
-        cn.mkdir(parents=True, exist_ok=True)
+        try:
+            nodes.ensure_stopped(self.root)
+            cn = nodes.folder(self.root, create=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_TITLE, tr(str(exc)))
+            return
         have = self._current_node_names()
         steps, done, skipped = [], [], []
         for t in targets:
             dest = cn / t["name"]
-            if t["name"].lower() in have or dest.exists():
+            if not nodes.valid(t["name"]) or t["name"].lower() in have or os.path.lexists(dest):
                 skipped.append(t["name"])
                 continue
             if git:
@@ -8106,19 +9112,28 @@ class MainWindow(QMainWindow):
         elif repair:
             self.tasks.run(tr("Установка зависимостей нод"), steps)
         self.refresh_workflows()
-        # модели
-        jobs = []
+        if models:
+            self._queue_workflow_models(models)
+        self.update_controls()
+
+    def _queue_workflow_models(self, models):
+        if not models:
+            return False
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         for m in models:
-            dest = self._model_dest(m["folder"], m["name"])
-            if dest.exists():
-                continue
-            jobs.append(dict(name=Path(m["name"]).name, dest=dest, folder=dest.parent, url=m["url"]))
+            checked = wf_downloads.inspect_link(m.get("url"))
+            if not checked or checked[:2] != (m["url"], "file") or not wf_downloads.valid_target(m):
+                return False
+        jobs = self._plan_models(models)
         if jobs:
             info = {"source": "workflow"}
             msteps = []
             for j in jobs:
-                q = dict(name=j["name"], dest=j["dest"], folder=j["folder"], size=0, status="queued", source="workflow",
-                         f={"url": j["url"], "original_url": j["url"]}, info=info)
+                q = dict(j, status="queued", source="workflow", info=info)
+                q["f"] = dict(j["f"], original_url=j["f"]["url"])
+                q["build_id"] = self.operations.target.build_id
                 self.dl_queue.append(q)
                 msteps += self._dl_steps(q)
             self._render_dl_queue()
@@ -8130,10 +9145,14 @@ class MainWindow(QMainWindow):
             else:
                 self.dl_tasks.run(tr("Загрузка моделей ({0})", len(jobs)), msteps)
         self.update_controls()
+        return bool(jobs)
 
     def _post_install_steps(self, dest: Path):
         if not dest.is_dir():
             return None  # клонирование не удалось — ставить нечего
+        if dest.parent != nodes.folder(self.root) or not nodes.valid(dest.name):
+            raise ValueError(tr("Недопустимое имя пакета."))
+        nodes.inspect_tree(dest)
         steps = []
         if (dest / "requirements.txt").exists():
             steps.append((f"pip · {dest.name}", self.python_exe,
@@ -8148,12 +9167,12 @@ class MainWindow(QMainWindow):
         hist = self.cfg.get("install_history") or []
         ok_names = []
         for info, dest in targets:
-            ok = dest.is_dir() and any(dest.iterdir())
+            ok = info.get("published", True) and dest.is_dir() and not nodes.linked(dest) and any(dest.iterdir())
             if ok:
                 ok_names.append(info["name"])
             hist.insert(0, dict(name=info["name"], url=info["page"], path=str(dest), ok=ok,
                                 when=time.strftime("%d.%m.%Y %H:%M")))
-        self._set_cfg("install_history", hist[:40])
+        self._set_cfg("install_history", hist[:100])
         self._fill_install_history()
         if ok_names:
             self.edit_install.clear()
@@ -8163,7 +9182,10 @@ class MainWindow(QMainWindow):
     def _fill_install_history(self):
         self.tree_install.clear()
         for h in self.cfg.get("install_history") or []:
-            it = QTreeWidgetItem([h.get("name", ""), tr('✓ установлена') if h.get("ok") else tr('✗ ошибка'),
+            title = dict(remove="В корзину", toggle="Вкл / Выкл", update="Обновить", reinstall="Переустановка",
+                         restore="Восстановить", purge="Удалить навсегда", deps="Зависимости", script="Выполнение install.py").get(h.get("action"))
+            result = (("✓ " if h.get("ok") else "✗ ") + tr(title)) if title else (tr('✓ установлена') if h.get("ok") else tr('✗ ошибка'))
+            it = QTreeWidgetItem([h.get("name", ""), result,
                                   h.get("when", ""), h.get("url", "")])
             it.setForeground(1, QColor(C["GREEN"] if h.get("ok") else C["RED"]))
             it.setForeground(3, QColor(C["MUTED"]))
@@ -8177,7 +9199,7 @@ class MainWindow(QMainWindow):
             return
         if folder:
             p = Path(it.data(0, Qt.UserRole) or "")
-            if p.is_dir():
+            if it.data(0, Qt.UserRole) and p.is_dir():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
             else:
                 QMessageBox.information(self, APP_TITLE, tr('Папки этой ноды уже нет.'))
@@ -8223,6 +9245,7 @@ class MainWindow(QMainWindow):
         else:
             self.console.system(tr('{0}: готово ✓', title))
         self.refresh_nodes()
+        self.refresh_workflows()
         self._refresh_src_status()
         self._update_install_preview()
         self._idle_status()
@@ -8248,6 +9271,9 @@ class MainWindow(QMainWindow):
             return
         self.src_comfy = src
         self._set_cfg("transfer_source", path)
+        self._show_source(src)
+
+    def _show_source(self, src):
         parts = []
         models = src / "models"
         if models.is_dir():
@@ -8417,6 +9443,9 @@ class MainWindow(QMainWindow):
         self.start_transfer(jobs, tr('Перенос кастом-нод ({0})', len(jobs)))
 
     def start_transfer(self, jobs, title):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            return False
         self.console.system(f"━━ {title} ━━")
         self.xfer_panel.show()
         self.xfer_bar.setValue(0)
@@ -8471,7 +9500,6 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "tree_wf"):
             return
         self.ndesc = NDescIndex.load(self.utils_dir) if self.root else NDescIndex()
-        self._model_cache = {}
         for fname, err in self.ndesc.errors:
             self.console.system(tr('Файл описаний {0}: {1}', fname, err), error=True)
         self.tree_wf.clear()
@@ -8480,6 +9508,9 @@ class MainWindow(QMainWindow):
             if self.root and wdir.is_dir() else []
         folders = {}
         described = 0
+        for f in files:
+            key = f.name.casefold()
+            self.ndesc.copies[key] = self.ndesc.copies.get(key, 0) + 1
         for f in files:
             rel = f.relative_to(wdir)
             parent = self.tree_wf.invisibleRootItem()
@@ -8515,11 +9546,11 @@ class MainWindow(QMainWindow):
             names = ", ".join(f.name for f in self.ndesc.files)
             self.lbl_wf.setText(tr('Воркфлоу: {0} · с описанием: {1} · файлы описаний: {2}', len(files), described, names))
         elif self.ndesc.loaded or self.ndesc.errors:
-            self.lbl_wf.setText(tr("Воркфлоу: {0} · файл описаний пустой или повреждён — панель описаний скрыта", len(files)))
+            self.lbl_wf.setText(tr("Воркфлоу: {0} · файл описаний пустой или повреждён", len(files)))
         else:
             self.lbl_wf.setText(tr('Воркфлоу: {0} · файл описаний в utils\\*.ndesc не найден', len(files)))
-        # нет корректных описаний — показываем только список воркфлоу
-        self.wf_desc_panel.setVisible(has_desc)
+        # Даже без NDESC доступны сведения из графа и управление доступом.
+        self.wf_desc_panel.setVisible(bool(files))
         self.filter_workflows(self.edit_wf_search.text())
         self.show_workflow(None)
 
@@ -8539,49 +9570,55 @@ class MainWindow(QMainWindow):
             return visible_any
         walk(self.tree_wf.invisibleRootItem())
 
-    def _current_wf_path(self):
-        it = self.tree_wf.currentItem()
-        p = it.data(0, Qt.UserRole) if it else None
-        return Path(p) if p else None
+    @staticmethod
+    def _workflow_path(item):
+        raw = item.data(0, Qt.UserRole) if item else None
+        return Path(raw) if raw else None
 
-    def _model_present(self, folder, name):
-        base = self.comfy / "models" / folder
-        if (base / name).exists():
-            return True
-        key = folder.lower()
-        if key not in self._model_cache:
-            names = set()
-            if base.is_dir():
-                for dp, _d, fns in os.walk(base):
-                    names.update(fn.lower() for fn in fns)
-            self._model_cache[key] = names
-        return Path(name).name.lower() in self._model_cache[key]
+    def _current_wf_path(self):
+        return self._workflow_path(self.tree_wf.currentItem())
 
     def _empty_view(self, text):
-        self.wf_view.setHtml(f'<div style="margin-top:60px; text-align:center; color:{C["MUTED"]}; font-size:15px;">'
+        self.wf_view.set_entry(f'<div style="margin-top:60px; text-align:center; color:{C["MUTED"]}; font-size:15px;">'
                              f'{html.escape(text)}</div>')
 
     def show_workflow(self, item):
-        path = item.data(0, Qt.UserRole) if item else None
+        path = self._workflow_path(item)
         self.btn_wf_reveal.setEnabled(bool(path))
         self.btn_wf_copy.setEnabled(bool(path))
-        if not self.ndesc.loaded:
-            self._empty_view(tr(NDESC_NOT_FOUND))
-            return
+        self.btn_wf_api.setEnabled(bool(path and path.suffix.lower() == ".json"))
+        self._wf_seq = getattr(self, "_wf_seq", 0) + 1
         if not path:
             self._empty_view(tr('Выбери воркфлоу слева.'))
             return
         rel = item.data(0, Qt.UserRole + 1)
-        entry = self.ndesc.find(rel)
-        if not entry:
-            self._empty_view(tr('Для «{0}» описания пока нет.', rel))
-            return
-        self.wf_view.setHtml(self.render_entry(entry, rel))
+        match, card = self.ndesc.match(rel)
+        snap = self.api.snapshot()
+        self._empty_view(tr("Проверяю…"))
 
-    def render_entry(self, e, rel):
+        def work():
+            catalog, dependencies = nd_inspection.context(snap)
+            try:
+                with open(path, "rb") as stream:
+                    graph = json.loads(stream.read(8 * 1024 * 1024))
+                if not isinstance(graph, dict):
+                    raise ValueError()
+                rows = resolution.model_rows(graph, card, objects=dependencies.objects if dependencies else None)
+                classes = dependencies.check(graph) if dependencies else []
+            except (OSError, TypeError, AttributeError, ValueError, RecursionError):
+                rows, classes = resolution.model_rows({}, card), []
+            checked = [(m, catalog.lookup(m)) for m in rows[:256]]
+            return card or {}, rel, match, checked, classes
+        run_in_thread(self._bridge, ("wf_card", self._wf_seq, snap.target), work)
+
+    def render_entry(self, e, rel, match="exact", checked=(), classes=()):
         esc = html.escape
         cyan, pink, muted_c, green, red = DESC["HEAD"], DESC["TAG"], C["MUTED"], DESC["OK"], DESC["BAD"]
         out = [f'<h2 style="margin:0 0 4px 0; color:{DESC["TEXT"]};">{esc(Path(rel).stem)}</h2>']
+        out.append(f'<p style="color:{muted_c};">NDESC · {resolution_text(match)} · '
+                   + tr("Справка не подтверждает совместимость") + "</p>")
+        header = "".join(out)
+        out = []
         meta = []
         if e.get("category"):
             meta.append(f'<span style="color:{cyan}; font-weight:700;">● {esc(str(e["category"]))}</span>')
@@ -8614,25 +9651,35 @@ class MainWindow(QMainWindow):
             out.append(tr('<h3 style="color:{0};">Как пользоваться</h3><ol>', cyan))
             out += [f"<li>{esc(str(s))}</li>" for s in steps]
             out.append("</ol>")
-        models = as_list(e.get("models"))
-        if models:
+        if checked:
             out.append(tr('<h3 style="color:{0};">Модели</h3><table cellspacing="0" cellpadding="3">', cyan))
-            for m in models:
-                m = m if isinstance(m, dict) else {"name": str(m)}
-                name, folder = str(m.get("name", "")), str(m.get("folder", ""))
-                ok = bool(folder) and self._model_present(folder, name)
-                mark = f'<span style="color:{green};">✓</span>' if ok else (
-                    f'<span style="color:{red};">✗</span>' if folder else f'<span style="color:{muted_c};">•</span>')
-                extra = []
-                if folder:
-                    extra.append(f"models/{esc(folder)}")
+            out.append('<tr><td>'+esc(model_counts(checked))+'</td></tr>')
+            for m, result in checked:
+                name, folder = str(m["name"]), str(m.get("folder") or "")
+                color = green if result["status"] == "found" else red if result["status"] == "missing" else C["YELLOW"]
+                mark = f'<span style="color:{color};">{esc(model_status(result))}</span>'
+                active = m["role"] in resolution.evidence.ACTIVE
+                if not active and not m["profile_required"]:
+                    mark = f'<span style="color:{muted_c};">{esc(model_status(result))}</span>'
+                extra = [esc(folder),esc(model_role(m)),esc(" / ".join(model_origins(m)))]
+                paths = []
+                for hit in result["matches"]:
+                    path = Path(hit["path"])
+                    try:
+                        short = str(path.relative_to(self.root))
+                    except ValueError:
+                        short = name
+                    paths.append(f'№{hit["priority"] or "—"} &nbsp; {esc(short)}')
                 if m.get("size"):
                     extra.append(esc(str(m["size"])))
                 if m.get("note"):
                     extra.append(esc(str(m["note"])))
-                link = tr(' &nbsp;<a href="{0}">скачать</a>', esc(str(m["url"]))) if m.get("url") else ""
-                out.append(f'<tr><td>{mark}</td><td><b>{esc(name)}</b> <span style="color:{muted_c};">'
-                           f'{" · ".join(extra)}</span>{link}</td></tr>')
+                link = tr(' &nbsp;<a href="{0}">скачать</a>', esc(wf_downloads.selected(m)["url"])) if resolution.can_offer(m,result) else ""
+                out.append(f'<tr><td><b>{esc(name)}</b> &nbsp; {mark}<br>'
+                           f'<span style="color:{muted_c};">{" · ".join(extra)}</span>{link}')
+                if paths:
+                    out.append(f'<br><span style="color:{muted_c};">' + "<br>".join(paths) + "</span>")
+                out.append("</td></tr>")
             out.append("</table>")
         req = []
         if e.get("vram"):
@@ -8654,7 +9701,7 @@ class MainWindow(QMainWindow):
             if e.get(key):
                 foot.append(f"{lbl}{esc(str(e[key]))}")
         out.append(f'<p style="color:{muted_c}; font-size:11px; margin-top:14px;">{" · ".join(foot)}</p>')
-        return "".join(out)
+        return header, render_classes(classes) if classes else "", "".join(out)
 
     # ── папки / ссылки ──
     def open_rel(self, rel):
@@ -8709,7 +9756,19 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP_TITLE, tr('В этой папке должны быть python_embeded\\python.exe и ComfyUI\\main.py.'))
             self.refresh_root_state()
             return
-        self.root = Path(path)
+        selected = Path(path)
+        if selected == self.root and ops.build_id(selected) == self.operations.target.build_id:
+            return
+        if self._platform_busy() or not self.operations.bind(selected):
+            self.edit_root.setText(str(self.root or ""))
+            self.console.system(tr('Дождись окончания текущей операции.'), error=True)
+            return
+        if self.root != selected:
+            self._run_findings = None
+        self.root = selected
+        self.disk_monitor.configure()
+        self.disk_settings.sync()
+        self.api.publish()
         self._set_cfg("root", str(self.root))
         self.edit_root.setText(str(self.root))
         self.console.system(tr('Сборка: {0}', self.root))
@@ -8777,11 +9836,16 @@ class MainWindow(QMainWindow):
         for code, b in getattr(self, "lang_buttons", {}).items():
             b.setChecked(code == get_lang())
 
+    def _appearance_busy(self):
+        return bool(self.tasks.busy or self.transferring or self.dl_tasks.busy
+                    or self._backup_job or self._service_busy() or self.packages.pending
+                    or not self.btn_fetch.isEnabled())
+
     def set_language(self, code):
         if code == get_lang():
             self._sync_lang_buttons()
             return
-        if self.tasks.busy or self.transferring or self.dl_tasks.busy:
+        if self._appearance_busy():
             QMessageBox.information(self, APP_TITLE, tr("Сменить язык можно после окончания текущей операции."))
             self._sync_lang_buttons()
             return
@@ -8791,9 +9855,9 @@ class MainWindow(QMainWindow):
         self.rebuild_ui()
 
     def set_theme(self, tid):
-        if tid == get_theme():
+        if tid not in THEMES or tid == get_theme():
             return
-        if self.tasks.busy or self.transferring or self.dl_tasks.busy:
+        if self._appearance_busy():
             QMessageBox.information(self, APP_TITLE, tr("Сменить тему можно после окончания текущей операции."))
             for t, b in getattr(self, "theme_buttons", {}).items():
                 b.setChecked(t == get_theme())
@@ -8812,7 +9876,29 @@ class MainWindow(QMainWindow):
         keep = dict(install=self.edit_install.toPlainText(), search=self.edit_wf_search.text(),
                     model_url=self.edit_model_url.text(), file_filter=self.edit_file_filter.text(),
                     src=self.edit_src.text(), state=getattr(self, "state", "stopped"))
-        had_src = self.src_comfy is not None
+        area = self.stack.currentWidget()
+        scroll = area.verticalScrollBar().value() if isinstance(area, QScrollArea) else 0
+        api_port = self.api.spin.value()
+        platform = self.cb_platform.currentData()
+        backup_label = self.edit_backup_label.text()
+        expanded = self.btn_post_commands.isChecked(), self.btn_mp_yaml.isChecked()
+        transfer = {k: getattr(self, k).isChecked() for k in
+                    ("chk_t_settings", "chk_t_workflows", "chk_t_models", "chk_t_input", "chk_t_output", "chk_t_yaml")}
+        src_checks = {it.data(0, Qt.UserRole): it.checkState(0) for it in
+                      (self.tree_src.topLevelItem(i) for i in range(self.tree_src.topLevelItemCount()))}
+        selected_nodes = set(self._selected_nodes())
+        file_checks = [self.tree_files.topLevelItem(i).checkState(0) for i in range(self.tree_files.topLevelItemCount())]
+        editor = self._mp_edit
+        if editor:
+            rows = self._mp_rows()
+            for i, row in enumerate(rows):
+                row["files"] = self.tree_mp_types.topLevelItem(i).text(2)
+            editor = dict(editor, title=self.edit_mp_title.text(), rows=rows, is_default=self.chk_mp_default.isChecked())
+        packages = self.packages
+        package_state = packages.currentIndex(), packages.search.text(), packages.filters.currentIndex()
+        packages.seq += 1  # ignore late results from a retired widget
+        current = packages.list.currentItem()
+        package_path = getattr(current.data(0, Qt.UserRole), "path", None) if current else None
         self.console.setParent(None)  # консоль не удаляем вместе со старым интерфейсом
         old = self.centralWidget()
         self._build_ui()
@@ -8824,9 +9910,35 @@ class MainWindow(QMainWindow):
         self.edit_src.setText(keep["src"])
         self.edit_model_url.setText(keep["model_url"])
         self.edit_file_filter.setText(keep["file_filter"])
+        self.edit_backup_label.setText(backup_label)
+        self.api.spin.setValue(api_port)
+        self.btn_post_commands.setChecked(expanded[0])
+        self.btn_mp_yaml.setChecked(expanded[1])
+        if editor:
+            self._mp_open_editor(editor)
+        self.packages.setCurrentIndex(package_state[0])
+        self.packages.search.setText(package_state[1])
+        self.packages.filters.setCurrentIndex(package_state[2])
+        self.packages.checked = packages.checked.copy()
+        self.tree_files.blockSignals(True)
+        for i, state in enumerate(file_checks):
+            self.tree_files.topLevelItem(i).setCheckState(0, state)
+        self.tree_files.blockSignals(False)
+        self._update_dl_summary()
         self.refresh_root_state()
-        if had_src:
-            self.scan_source()
+        index = self.cb_platform.findData(platform)
+        if index >= 0:
+            self.cb_platform.setCurrentIndex(index)
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            item.setSelected(Path(item.data(0, Qt.UserRole)) in selected_nodes)
+        for name, checked in transfer.items():
+            getattr(self, name).setChecked(checked)
+        if self.src_comfy is not None and self.src_comfy.is_dir():
+            self._show_source(self.src_comfy)
+            for i in range(self.tree_src.topLevelItemCount()):
+                item = self.tree_src.topLevelItem(i)
+                item.setCheckState(0, src_checks.get(item.data(0, Qt.UserRole), Qt.Unchecked))
         if self.tray:
             self.tray.hide()
             self.tray.deleteLater()
@@ -8835,6 +9947,11 @@ class MainWindow(QMainWindow):
         self.set_status(keep["state"])
         QTimer.singleShot(0, self._fit_min_width)
         self.go(page)
+        if page == "install":
+            self.packages.keep = package_path
+        area = self.stack.currentWidget()
+        if scroll and isinstance(area, QScrollArea):
+            QTimer.singleShot(0, area, lambda: area.verticalScrollBar().setValue(scroll))
 
     # ── ярлык на рабочий стол ──
     def open_shortcut_dialog(self):
@@ -8928,6 +10045,7 @@ class MainWindow(QMainWindow):
             a.triggered.connect(fn)
             return a
         act(tr('Открыть лаунчер'), self.bring_to_front)
+        self.act_approvals = act("", self._open_approvals)
         menu.addSeparator()
         self.act_start = act(tr('Запустить ComfyUI'), self.start_comfy)
         self.act_stop = act(tr('Остановить ComfyUI'), self.stop_comfy)
@@ -8938,7 +10056,30 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.setToolTip(APP_TITLE)
         self.tray.setVisible(bool(self.cfg.get("minimize_to_tray")))
+        self._tray_approvals(len(self.api.pending_ids))
         self.update_controls()
+
+    def _tray_approvals(self, count):
+        if not self.tray:
+            return
+        self.act_approvals.setVisible(bool(count))
+        self.act_approvals.setText(tr("Подтверждения") + f" ({count})")
+        icon = self.windowIcon()
+        if count:
+            pixmap = icon.pixmap(64, 64)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor(C["BG"]), 3))
+            painter.setBrush(QColor(C["YELLOW"]))
+            painter.drawEllipse(36, 2, 26, 26)
+            painter.end()
+            icon = QIcon(pixmap)
+        self.tray.setIcon(icon)
+
+    def _open_approvals(self):
+        self.bring_to_front()
+        if not QApplication.activeModalWidget():
+            self.api.open_pending()
 
     def _tray_enabled(self):
         return bool(self.tray) and bool(self.cfg.get("minimize_to_tray"))
@@ -8997,6 +10138,8 @@ class MainWindow(QMainWindow):
 
     # ── повторный запуск лаунчера ──
     def handle_remote(self, argv):
+        if "--mcp-tray" in argv:
+            return
         cli = parse_cli(argv)
         if not cli["autostart"]:
             self.bring_to_front()
@@ -9011,7 +10154,7 @@ class MainWindow(QMainWindow):
             self.apply_profile(cli["profile"])
         if not cli["minimized"]:
             self.bring_to_front()
-        QTimer.singleShot(200, self.start_comfy)
+        self._schedule_start(200)
 
     # ── окно ──
     def showEvent(self, e):
@@ -9029,6 +10172,10 @@ class MainWindow(QMainWindow):
                 pass
 
     def closeEvent(self, e):
+        if self._service_busy():
+            QMessageBox.information(self, APP_TITLE, tr("Дождись окончания обслуживания через API."))
+            e.ignore()
+            return
         if getattr(self, "_platform_quitting", False):
             e.accept()
             if self.tray:
@@ -9060,6 +10207,7 @@ class MainWindow(QMainWindow):
                 self._xfer_thread.quit()
                 self._xfer_thread.wait(5000)
             if self.running:
+                self._stop_requested = True
                 self.proc.kill()
                 self.proc.waitForFinished(3000)
         e.accept()
@@ -9123,10 +10271,7 @@ class LinksEditor(QDialog):
         self.table.setIconSize(QSize(20, 20))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        columns(self, self.table, "links", [180, 330, 112], (1,))
         lay.addWidget(self.table, 1)
         row = QHBoxLayout()
         row.addWidget(button(editor_tr("+  Добавить"), lambda: self._add_row({})))
@@ -9240,7 +10385,7 @@ def main():
             pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
-    app.setStyle("Fusion")
+    app.setStyle(LauncherStyle())
     app.setStyleSheet(build_qss())
     app.setWindowIcon(make_icon())
     if "--edit-links" in sys.argv:
@@ -9301,7 +10446,13 @@ def main():
     server.newConnection.connect(on_conn)
     w._instance_server = server
 
-    if cli["minimized"]:
+    if "--mcp-tray" in sys.argv:
+        if w.tray:
+            w.tray.show()
+            w.hide()
+        else:
+            w.showMinimized()
+    elif cli["minimized"]:
         if w._tray_enabled():
             w.hide_to_tray(notify=False)
         else:
@@ -9309,7 +10460,7 @@ def main():
     else:
         w.show()
     if cli["autostart"]:
-        QTimer.singleShot(400, w.start_comfy)
+        w._schedule_start(400)
     sys.exit(app.exec())
 
 

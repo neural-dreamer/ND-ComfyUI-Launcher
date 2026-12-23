@@ -1,8 +1,9 @@
 @echo off
 chcp 65001 >nul
 setlocal
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
-rem Собирает ND_Launcher.exe на твоём компьютере.
+rem Собирает ND_Launcher.exe и ND_Launcher_MCP.exe на твоём компьютере.
 rem Нужен обычный Python 3.10+ с python.org (не python_embeded из ComfyUI).
 rem Всё нужное для сборки ставится в отдельную папку .build_venv и не трогает системный Python.
 
@@ -31,14 +32,18 @@ if not exist "brand\example.png" echo [ND] Нет brand\example.png — заме
 echo [ND] Скачиваю иконки ссылок...
 "%PY%" nd_launcher.py --fetch-icons
 "%PY%" tools\make_version_info.py
+if errorlevel 1 goto fail
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher_MCP.spec
+if errorlevel 1 goto fail
+echo [ND] + %~dp0dist\ND_Launcher_MCP.exe
 
 echo [ND] Собираю exe...
-"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --onefile --windowed --name ND_Launcher --icon nd_icon.ico --version-file version_info.txt --noupx --add-data "brand;brand" --add-data "chrome_extension;chrome_extension" --hidden-import nd_i18n nd_launcher.py
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher.spec
 if errorlevel 1 goto fail
 
 echo.
 echo [ND] Готово: %~dp0dist\ND_Launcher.exe
-echo [ND] Положи ND_Launcher.exe в корень портативной сборки ComfyUI, рядом с папками python_embeded и ComfyUI.
+echo [ND] Положи ND_Launcher.exe и ND_Launcher_MCP.exe в корень портативной сборки ComfyUI, рядом с папками python_embeded и ComfyUI.
 explorer "%~dp0dist"
 pause
 exit /b 0

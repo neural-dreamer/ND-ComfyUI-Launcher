@@ -9,7 +9,10 @@ venv/
 build/
 dist/
 *.spec
+!ND_Launcher.spec
+!ND_Launcher_MCP.spec
 version_info.txt
+mcp_version_info.txt
 
 # Личные настройки лаунчера (пути, токены API) — никогда не коммитить
 nd_launcher.json

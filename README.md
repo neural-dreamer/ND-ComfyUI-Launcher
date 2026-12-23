@@ -16,11 +16,17 @@
 
 ND Launcher was originally developed for **Neural Dreamer** builds ([Patreon](https://www.patreon.com/neural_dreamer/posts/dreamer-build-171026216) · [Boosty](https://boosty.to/neural_dreamer/posts/8ab08a6b-3adc-4379-a8b9-93acc816d57d) — Dreamer Build Pro), but it is compatible with any portable ComfyUI build.
 
-No more `.bat` files and launch flags to remember. ND Launcher starts ComfyUI with the right settings, updates it and your custom nodes, installs new nodes and models, moves everything over from an old build, and keeps the console, GPU stats and your workflows in one place.
+Once installed, you can start ComfyUI without editing launch scripts or remembering command-line options. ND Launcher starts ComfyUI with the right settings, updates it and your custom nodes, installs new nodes and models, moves everything over from an old build, and keeps the console, GPU stats and your workflows in one place.
 
 Official browser extension for Chromium-based browsers: [install from the Chrome Web Store](https://chromewebstore.google.com/detail/ikiegihpjhkejmbbbdiiombnaihannca) · [usage](BROWSER_EXTENSION.md).
 
-![ND Launcher](docs/screenshots/launch.png)
+## 1.4.0
+
+ND Launcher is distributed as source code. [Build both EXEs on your PC](#installation) with `build_exe_EN.bat`. Start `ND_Launcher.exe` for desktop use. If you use MCP, your client starts `ND_Launcher_MCP.exe` automatically.
+
+[Install, upgrade or roll back](docs/SETUP.md) · [Release notes](docs/RELEASE.md) · [Connect an application](docs/CONNECTIONS.md)
+
+![ND Launcher 1.4.0](docs/screenshots/launch.png)
 
 ## Features
 
@@ -34,10 +40,10 @@ Official browser extension for Chromium-based browsers: [install from the Chrome
   - Optionally, Hugging Face can use the official `hf download` with Xet instead.
   - Destination roots can come from your `extra_model_paths.yaml`.
 - **Platform (experimental)** — switch the portable build between NVIDIA (CUDA) and AMD (ROCm) from the Launch tab. The second `python_embeded` environment is taken from the official ComfyUI archive and kept side by side; models, custom nodes, workflows, input and output are not touched, and a failed switch rolls back. Windows only; not yet tested on a real Radeon.
-- **Backups** — restore points for the build: ComfyUI code, custom nodes (with or without git), Python packages in `python_embeded` and settings. Each file is stored once and compressed, so only the first point is a full copy, and it takes noticeably less space than the build itself. Before creating a point you see its approximate size and whether the disk has room. Points can be compared (ComfyUI version, node commits, package versions) and restored in part or in full; old points are removed automatically. Optionally, a point is created before every ComfyUI update. Models, input and output are not included.
+- **Backups** — restore points share unchanged files. Compare points and set a retention limit. A full restore creates a safety copy. Back up models, input and output separately.
 - **Model paths** — connect models from other builds and folders without copying: a visual editor for `extra_model_paths.yaml` (any model type — checkpoints, loras, LLM, TTS, sam3 or folders created by nodes), plus folder links for nodes that only look in `ComfyUI\models`. Shows where ComfyUI will look for each model type and keeps hand-written sections and a `.bak` copy.
 - **Transfer** — move settings, workflows, models, Input / Output, `extra_model_paths.yaml` and custom nodes from another ComfyUI build. Missing nodes are detected automatically. Models can be copied, moved, hard-linked instantly, or linked without copying.
-- **Comfort** — a Focus mode switch in the header that leaves only the tabs you choose in Settings (Settings itself always stays); 3 themes (Neon, Foggy Night, Classic), 3 languages (English, Russian, Chinese), your browser of choice (or app mode), minimize to tray, single instance.
+- **Comfort** — a Focus mode switch in the header that leaves only the tabs you choose in Settings (Settings itself always stays); 6 themes (Neon, Foggy Night, Classic, Sakura, Frost, Lime Noir), 3 languages (English, Russian, Chinese), your browser of choice (or app mode), minimize to tray, single instance.
 
 <p align="center">
   <img src="docs/screenshots/transfer.png" width="49%" alt="Transfer">
@@ -46,42 +52,44 @@ Official browser extension for Chromium-based browsers: [install from the Chrome
 
 ## Installation
 
-The launcher is distributed as source code: you build `ND_Launcher.exe` on your own PC with one click. A file built on your computer is not marked as downloaded from the internet, so Windows SmartScreen does not block it.
+1. Install [Python for Windows](https://www.python.org/downloads/windows/) (3.10 or later, tested with 3.12 x64). Enable **Add python.exe to PATH**. Use a regular Python installation for the build, separate from ComfyUI’s embedded Python.
+2. Open the [latest release](https://github.com/neural-dreamer/ND-ComfyUI-Launcher/releases/latest), download **Source code (zip)** and extract the entire source tree to a writable folder. You can also clone the repository and check out the release tag.
+3. In the source folder, double-click `build_exe_EN.bat`. An internet connection is required. The script installs dependencies in `.build_venv` and builds both programs in `dist`.
+4. Copy `ND_Launcher.exe` and `ND_Launcher_MCP.exe` from `dist` to the root of your portable build, next to `ComfyUI` and `python_embeded`. Run `ND_Launcher.exe`.
 
-### Build the exe (recommended)
+[Install, upgrade or roll back](docs/SETUP.md) · [Release notes](docs/RELEASE.md)
 
-1. Install [Python 3.10 or newer](https://www.python.org/downloads/windows/). In the installer, tick **Add python.exe to PATH**.
-2. Download the source: the [latest release](https://github.com/neural-dreamer/ND-ComfyUI-Launcher/releases/latest) → **Source code (zip)**, or **Code → Download ZIP** on this page. Before unpacking, open the zip's **Properties** and tick **Unblock**, so Windows does not warn about the `.bat` files.
-3. Unpack it to any folder and run `build_exe.bat`. It needs internet and takes a few minutes the first time; everything it installs stays in the `.build_venv` folder next to it.
-4. Take `dist\ND_Launcher.exe` and put it into the root of your portable ComfyUI build, next to the `python_embeded` and `ComfyUI` folders:
-   ```
-   ComfyUI_windows_portable\
-   ├── ComfyUI\
-   ├── python_embeded\
-   └── ND_Launcher.exe
-   ```
-5. Run it. The exe needs nothing else installed, and you can copy it to other builds and PCs.
+### REST API · MCP 1.18.0
 
-> Some antivirus programs distrust exe files made with PyInstaller, whatever is inside. If yours removes `ND_Launcher.exe`, add an exclusion for it or use the option below.
+The compact MCP catalog exposes up to 20 tools. The full catalog exposes up to 69. Actual access depends on the client’s permissions. Start with [connection setup](docs/CONNECTIONS.md) and [the MCP guide](docs/MCP.md).
 
-### Run without an exe
+Find installed ComfyUI templates, download their JSON or open a copy in the editor. Inspect model references, Safetensors metadata and live node schemas. Check graph wiring without starting generation. The launcher installs or updates `ND_Launcher_Editor` automatically for clients allowed to read or open tabs. If ComfyUI is running, the change takes effect on the next launch from the launcher.
 
-Copy `nd_launcher.py`, `nd_i18n.py`, `nd_browser.py`, `nd_extension_install.py`, `nd_backup.py`, `nd_backend.py`, `nd_backend_install.py`, `nd_modelpaths.py`, `nd_wfinstall.py`, `nd_icon.ico`, the `brand\` and `chrome_extension\` folders and `ND_Launcher.bat` into the root of your build and run `ND_Launcher.bat`. On first start it installs PySide6 into `python_embeded`.
+For a one-off run, a client with permission can use a saved workflow without registering it. The launcher selects a single supported output automatically when requested. With multiple outputs, choose the one you need. Supported graphs run in the background. For graphs that require the editor, the client can open a separate copy.
 
-**Requirements:** Windows 10 / 11 (64-bit) and any portable ComfyUI build with `python_embeded`. Optional: [Git for Windows](https://git-scm.com) for updating custom nodes, an NVIDIA GPU for the GPU monitor.
+Search LoRA Manager cards and request Civitai downloads through the manager installed in managed ComfyUI. [LoRA Manager](docs/MCP.md#lora-manager)
+
+- [Connect an application](docs/CONNECTIONS.md)
+- [REST and permissions](docs/LOCAL_API.md)
+- [MCP and file transfer](docs/MCP.md)
+- [Process and model diagnostics](docs/OPERATIONS.md)
+- [Package recovery and backups](docs/SERVICE.md)
+- [Workflows and generation](docs/GENERATION.md)
+- [Example session](docs/GRAPH_PILOT.md)
+- [Privacy](docs/DATA.md)
 
 ## Good to know
 
 - **Launch flags.** `--enable-manager` and `--max-upload-size 999` are on by default, `--enable-manager-legacy-ui` (the classic Manager window) is off; all can be changed on the Launch tab. `--enable-manager` needs a recent ComfyUI with the pip version of ComfyUI-Manager: if it is missing, an **Install** button appears next to the option; for older builds turn the option off.
 - **Settings** are stored in `nd_launcher.json` next to the launcher.
-- **API tokens** are encrypted with Windows DPAPI: only your Windows user on this PC can decrypt them.
-- **Network access.** The launcher sends no telemetry. It goes online only for features you use: downloads, node installs and updates.
+- Review client permissions before enabling the local API.
+- Online features include update checks, downloads and fetching repository information.
 - **Example image.** After every ComfyUI update, the launcher replaces `ComfyUI/input/example.png` with the Neural Dreamer logo. In Settings you can choose your own image or turn this off.
-- **Workflow descriptions** live in `utils/*.ndesc` (plain JSON). If there are none, the Workflows tab shows just the list. To generate them with an AI model (Claude, ChatGPT and others), use the [ndesc-writer skill](skills/ndesc-writer/SKILL.md). See also the [format spec](docs/NDESC_FORMAT.md) (in Russian) and the [example](utils/workflows.ndesc.example).
+- **Workflow descriptions** live in `utils/*.ndesc` (plain JSON). Without a description, select a workflow to see details from the graph and manage API access. To generate them with an AI model (Claude, ChatGPT and others), use the [ndesc-writer skill](skills/ndesc-writer/SKILL.md). See also the [format spec](docs/NDESC_FORMAT.md) (in Russian) and the [example](utils/workflows.ndesc.example).
 
 ## For developers
 
-- **Release.** Bump `VERSION` in `nd_launcher.py`, add a section to [CHANGELOG.md](CHANGELOG.md) and publish a GitHub release with a tag such as `v1.1.0` and the changelog section as notes.
+- Build both programs locally with `build_exe_EN.bat` from the same release tag.
 - **Fork branding.** Run `ND_Links_Editor.bat` to change the links shown in the launcher, and replace `brand\example.png` with your own logo. Then build with `build_exe.bat`.
 
 ## License

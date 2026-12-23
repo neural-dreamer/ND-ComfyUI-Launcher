@@ -1,9 +1,10 @@
 @echo off
 chcp 65001 >nul
 setlocal
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
-rem 在本机生成 ND_Launcher.exe。
+rem 在本机生成 ND_Launcher.exe 和 ND_Launcher_MCP.exe。
 rem 需要从 python.org 安装 Python 3.10 或更高版本（不能使用 ComfyUI 自带的 python_embeded）。
 rem 构建依赖安装在独立的 .build_venv 目录中，不会修改系统 Python。
 
@@ -31,14 +32,18 @@ if not exist "brand\example.png" echo [ND] 缺少 brand\example.png，无法替�
 echo [ND] 正在下载链接图标...
 "%PY%" nd_launcher.py --fetch-icons
 "%PY%" tools\make_version_info.py
+if errorlevel 1 goto fail
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher_MCP.spec
+if errorlevel 1 goto fail
+echo [ND] + %~dp0dist\ND_Launcher_MCP.exe
 
 echo [ND] 正在构建 EXE 文件...
-"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --onefile --windowed --name ND_Launcher --icon nd_icon.ico --version-file version_info.txt --noupx --add-data "brand;brand" --hidden-import nd_i18n nd_launcher.py
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher.spec
 if errorlevel 1 goto fail
 
 echo.
 echo [ND] 构建完成： %~dp0dist\ND_Launcher.exe
-echo [ND] 请将 ND_Launcher.exe 放入便携版 ComfyUI 的根目录，与 python_embeded 和 ComfyUI 文件夹同级。
+echo [ND] 请将 ND_Launcher.exe 和 ND_Launcher_MCP.exe 放入便携版 ComfyUI 的根目录，与 python_embeded 和 ComfyUI 文件夹同级。
 explorer "%~dp0dist"
 pause
 exit /b 0

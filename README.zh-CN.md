@@ -16,11 +16,17 @@
 
 本启动器最初为 **Neural Dreamer** 整合包开发（[Patreon](https://www.patreon.com/neural_dreamer/posts/dreamer-build-171026216) · [Boosty](https://boosty.to/neural_dreamer/posts/8ab08a6b-3adc-4379-a8b9-93acc816d57d) — Dreamer Build Pro），同时兼容任何 ComfyUI 便携整合包。
 
-不再需要编辑 `.bat` 文件，也不用记住启动参数。ND Launcher 会用合适的设置启动 ComfyUI，更新 ComfyUI 和自定义节点，安装新节点和模型，从旧整合包迁移全部内容，并把控制台、显卡监控和工作流集中在一个窗口里。
+安装完成后，无需编辑启动脚本或记住命令行参数即可启动 ComfyUI。ND Launcher 会用合适的设置启动 ComfyUI，更新 ComfyUI 和自定义节点，安装新节点和模型，从旧整合包迁移全部内容，并把控制台、显卡监控和工作流集中在一个窗口里。
 
 适用于基于 Chromium 的浏览器的官方扩展：[从 Chrome 应用商店安装](https://chromewebstore.google.com/detail/ikiegihpjhkejmbbbdiiombnaihannca) · [使用说明](BROWSER_EXTENSION.zh-CN.md)。
 
-![ND Launcher](docs/screenshots/launch.png)
+## 1.4.0
+
+启动器以源代码形式发布。请运行 `build_exe_ZH.bat` [在本机生成两个 EXE](#安装)。平时只需运行 `ND_Launcher.exe`。使用 MCP 时，客户端会自动启动 `ND_Launcher_MCP.exe`。
+
+[安装、升级与回退](docs/SETUP.zh-CN.md) · [更新说明](docs/RELEASE.zh-CN.md) · [连接应用](docs/CONNECTIONS.zh-CN.md)
+
+![ND Launcher 1.4.0](docs/screenshots/launch.zh-CN.png)
 
 ## 功能
 
@@ -34,10 +40,10 @@
   - 也可选择使用官方的 `hf download`（Xet）下载 Hugging Face 文件。
   - 目标根目录可读取自 `extra_model_paths.yaml`。
 - **平台（实验性）** — 在“启动”页将便携整合包在 NVIDIA (CUDA) 与 AMD (ROCm) 之间切换。第二个 `python_embeded` 环境取自 ComfyUI 官方压缩包并并存保留；模型、自定义节点、工作流、input 和 output 都不受影响，切换失败会自动回滚。仅限 Windows；尚未在真实 Radeon 上测试。
-- **备份** — 整合包还原点：ComfyUI 代码、自定义节点（有无 git 均可）、`python_embeded` 中的 Python 包以及设置。每个文件只存储一次并经过压缩，因此只有第一个还原点是完整副本，而且占用空间明显小于整合包本身。创建前可看到还原点的大致大小以及磁盘空间是否足够。还原点可以相互比较（ComfyUI 版本、节点提交、包版本），并可全部或部分还原；旧还原点会自动删除。可选择在每次更新 ComfyUI 前自动创建还原点。不包含模型、input 和 output。
+- **备份** — 还原点共享未变更的文件。可比较还原点并设置保留数量。完整恢复前会创建安全备份。模型、input 和 output 请另行备份。
 - **模型路径** — 无需复制即可连接其他整合包和文件夹中的模型：`extra_model_paths.yaml` 可视化编辑器（支持任意类型：checkpoints、loras、LLM、TTS、sam3 以及节点创建的文件夹），并可为只在 `ComfyUI\models` 中查找模型的节点创建文件夹链接。可查看 ComfyUI 对每种模型类型的查找位置；手动编写的部分会保留，并备份 `.bak`。
 - **迁移** — 从另一个 ComfyUI 整合包迁移设置、工作流、模型、Input / Output、`extra_model_paths.yaml` 和自定义节点。缺少的节点会被自动识别。模型可复制、移动、瞬间建立硬链接，或不复制直接链接。
-- **便捷** — 标题栏中的“专注模式”开关只保留在“设置”中选定的标签页（“设置”本身始终显示）；3 种主题（霓虹、雾夜、经典）、3 种语言（中文、英文、俄文）、自选浏览器（含应用模式）、最小化到托盘、防止重复启动。
+- **便捷** — 标题栏中的“专注模式”开关只保留在“设置”中选定的标签页（“设置”本身始终显示）；6 种主题（霓虹、雾夜、经典、樱花、霜华、Lime Noir）、3 种语言（中文、英文、俄文）、自选浏览器（含应用模式）、最小化到托盘、防止重复启动。
 
 <p align="center">
   <img src="docs/screenshots/transfer.png" width="49%" alt="迁移">
@@ -46,42 +52,44 @@
 
 ## 安装
 
-启动器以源代码形式发布：在你自己的电脑上一键构建 `ND_Launcher.exe`。在本机构建的文件不会被标记为来自互联网，因此 Windows SmartScreen 不会拦截它。
+1. 安装 [Windows 版 Python](https://www.python.org/downloads/windows/) 3.10 或更高版本（已用 3.12 x64 测试），勾选 **Add python.exe to PATH**。请使用单独安装的 Python 进行构建，勿使用 ComfyUI 内置的 Python。
+2. 在[最新版本页面](https://github.com/neural-dreamer/ND-ComfyUI-Launcher/releases/latest)下载 **Source code (zip)**，将完整源码解压到可写目录。也可以克隆仓库并切换到该版本的标签。
+3. 在源码目录中双击 `build_exe_ZH.bat`。构建时需要联网。脚本会将依赖安装到 `.build_venv`，并在 `dist` 中生成两个程序。
+4. 将 `dist` 中的 `ND_Launcher.exe` 和 `ND_Launcher_MCP.exe` 复制到便携版根目录，与 `ComfyUI` 和 `python_embeded` 文件夹并列。运行 `ND_Launcher.exe`。
 
-### 构建 exe（推荐）
+[安装、升级与回退](docs/SETUP.zh-CN.md) · [更新说明](docs/RELEASE.zh-CN.md)
 
-1. 安装 [Python 3.10 或更高版本](https://www.python.org/downloads/windows/)。在安装程序中勾选 **Add python.exe to PATH**。
-2. 下载源代码：[最新版本](https://github.com/neural-dreamer/ND-ComfyUI-Launcher/releases/latest) → **Source code (zip)**，或在本页点击 **Code → Download ZIP**。解压前打开压缩包的 **属性** 并勾选 **解除锁定**，这样 Windows 不会对 `.bat` 文件发出警告。
-3. 解压到任意文件夹并运行 `build_exe.bat`。需要联网，首次构建需要几分钟；它安装的所有内容都只保存在旁边的 `.build_venv` 文件夹中。
-4. 将 `dist\ND_Launcher.exe` 放到 ComfyUI 便携版的根目录，与 `python_embeded` 和 `ComfyUI` 文件夹并列：
-   ```
-   ComfyUI_windows_portable\
-   ├── ComfyUI\
-   ├── python_embeded\
-   └── ND_Launcher.exe
-   ```
-5. 运行即可。构建好的 exe 无需安装其他任何东西，可以复制到其他整合包和电脑上使用。
+### REST API · MCP 1.18.0
 
-> 部分杀毒软件不信任用 PyInstaller 打包的 exe，无论其内容如何。如果你的杀毒软件删除了 `ND_Launcher.exe`，请将其加入排除项，或使用下面的方式。
+精简模式最多提供 20 个 MCP 工具，完整模式最多提供 69 个。实际数量取决于客户端权限。请先阅读[连接设置](docs/CONNECTIONS.zh-CN.md)和 [MCP 指南](docs/MCP.zh-CN.md)。
 
-### 不使用 exe 运行
+可搜索已安装的 ComfyUI 模板、下载 JSON 或在编辑器中打开副本。查看模型链接、Safetensors 元数据和节点定义，无需运行即可检查工作流连线。允许客户端读取或打开标签页后，启动器会自动安装或更新 `ND_Launcher_Editor`。如果 ComfyUI 正在运行，更改将在下次通过启动器启动时生效。
 
-将 `nd_launcher.py`、`nd_i18n.py`、`nd_browser.py`、`nd_extension_install.py`、`nd_backup.py`、`nd_backend.py`、`nd_backend_install.py`、`nd_modelpaths.py`、`nd_wfinstall.py`、`nd_icon.ico`、`brand\` 和 `chrome_extension\` 文件夹以及 `ND_Launcher.bat` 复制到整合包根目录，然后运行 `ND_Launcher.bat`。首次启动时它会把 PySide6 安装到 `python_embeded`。
+获得相应权限后，客户端可直接运行已保存工作流的临时副本，无需注册。若只有一个受支持的输出，可让启动器自动选择。若有多个输出，请指定所需的节点。支持的工作流可在后台运行。需要编辑器转换时，客户端可单独打开副本。
 
-**系统要求：** Windows 10 / 11（64 位）以及任何带 `python_embeded` 的 ComfyUI 便携版。可选：用于更新自定义节点的 [Git for Windows](https://git-scm.com)，以及用于 GPU 监控的 NVIDIA 显卡。
+通过启动器管理的 ComfyUI 中安装的 LoRA Manager 搜索模型卡片并从 Civitai 下载。 [LoRA Manager](docs/MCP.zh-CN.md#lora-manager)
+
+- [连接应用](docs/CONNECTIONS.zh-CN.md)
+- [REST 与权限](docs/LOCAL_API.zh-CN.md)
+- [MCP 与文件传输](docs/MCP.zh-CN.md)
+- [进程和模型诊断](docs/OPERATIONS.zh-CN.md)
+- [包恢复与备份](docs/SERVICE.zh-CN.md)
+- [工作流与生成](docs/GENERATION.zh-CN.md)
+- [会话示例](docs/GRAPH_PILOT.zh-CN.md)
+- [隐私](docs/DATA.zh-CN.md)
 
 ## 须知
 
 - **启动参数。** `--enable-manager` 和 `--max-upload-size 999` 默认开启，`--enable-manager-legacy-ui`（经典 Manager 窗口）默认关闭，均可在“启动”选项卡中更改。`--enable-manager` 需要较新的 ComfyUI 以及 pip 版 ComfyUI-Manager：如果缺少，选项旁会出现“安装”按钮；旧版整合包请关闭该选项。
 - **设置**保存在启动器旁的 `nd_launcher.json` 中。
-- **API 令牌**使用 Windows DPAPI 加密，只有本机上你的 Windows 用户才能解密。
-- **网络访问。** 启动器不发送任何遥测数据，只在你使用相应功能时联网：下载、安装和更新节点。
+- 启用本地 API 之前请核对客户端权限。
+- 检查更新、下载和获取仓库信息会访问网络。
 - **示例图片。** 每次更新 ComfyUI 后，启动器会把 `ComfyUI/input/example.png` 替换为 Neural Dreamer 徽标。可在“设置”中选择自己的图片或关闭此功能。
-- **工作流描述**存放在 `utils/*.ndesc`（纯 JSON）。如果没有描述，“工作流”选项卡只显示列表。可使用 [ndesc-writer 技能](skills/ndesc-writer/SKILL.md)让 AI 模型（Claude、ChatGPT 等）生成描述。另见[格式说明](docs/NDESC_FORMAT.md)（俄文）和[示例](utils/workflows.ndesc.example)。
+- **工作流描述**存放在 `utils/*.ndesc`（纯 JSON）。即使没有描述，也可选择工作流查看图中的信息并管理 API 访问权限。可使用 [ndesc-writer 技能](skills/ndesc-writer/SKILL.md)让 AI 模型（Claude、ChatGPT 等）生成描述。另见[格式说明](docs/NDESC_FORMAT.md)（俄文）和[示例](utils/workflows.ndesc.example)。
 
 ## 开发者
 
-- **发布：** 修改 `nd_launcher.py` 中的 `VERSION`，在 [CHANGELOG.md](CHANGELOG.md) 中添加对应章节，然后在 GitHub 上发布带有 `v1.1.0` 这类标签的版本，并将该章节作为发布说明。
+- 请使用同一版本标签的源码，通过 `build_exe_ZH.bat` 构建两个程序。
 - **分支自定义品牌：** 运行 `ND_Links_Editor.bat` 修改启动器中显示的链接，并可用自己的徽标替换 `brand\example.png`。然后使用 `build_exe.bat` 构建。
 
 ## 许可证

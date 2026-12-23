@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +41,20 @@ class Base(unittest.TestCase):
 
 
 class DiscoveryTests(Base):
+    def setUp(self):
+        super().setUp()
+        # The host's installed 7-Zip must not override the synthetic Program Files and PATH.
+        self.enterContext(patch.dict(sys.modules, {"winreg": None}))
+
+    @unittest.skipUnless(os.name == "nt", "registry is Windows-only")
+    def test_registry_precedes_path(self):
+        exe = self.root / "7z.exe"
+        exe.touch()
+        registry = MagicMock()
+        registry.QueryValueEx.return_value = (str(self.root), 1)
+        with patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(Path(I.find_7zip({}, which=lambda _: None)), exe)
+
     def test_find_7zip_in_program_files(self):
         exe = self.root / "Program Files" / "7-Zip" / "7z.exe"
         exe.parent.mkdir(parents=True)

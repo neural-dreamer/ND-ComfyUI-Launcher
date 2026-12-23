@@ -20,7 +20,7 @@ MAX_TOTAL = 600 * 1024 * 1024          # весь архив после расп
 MAX_ENTRIES = 2000
 
 # Типы узлов, которые есть только во фронтенде: ноды и репозитории им не нужны.
-FRONTEND_TYPES = {"Reroute", "Note", "MarkdownNote", "PrimitiveNode", "GetNode", "SetNode", "Group"}
+FRONTEND_TYPES = {"NDUI", "Reroute", "Note", "MarkdownNote", "PrimitiveNode", "GetNode", "SetNode", "Group"}
 NOTE_TYPES = {"Note", "MarkdownNote"}
 REPO_HOSTS = ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org")
 MODEL_EXT = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft", ".pkl")
@@ -43,16 +43,27 @@ def is_api_workflow(data):
             and all(isinstance(v, dict) and "class_type" in v for v in data.values()))
 
 
+def graphs(wf):
+    todo, seen = [wf], set()
+    while todo:
+        graph = todo.pop()
+        if not isinstance(graph, dict) or id(graph) in seen:
+            continue
+        seen.add(id(graph))
+        yield graph
+        defs = graph.get("definitions")
+        if isinstance(defs, dict) and isinstance(defs.get("subgraphs"), list):
+            todo.extend(reversed(defs["subgraphs"]))
+
+
 def walk_nodes(wf):
-    """Все узлы воркфлоу, включая сабграфы (definitions.subgraphs[*].nodes) — в них часто лежит большая часть нод."""
-    out = list(wf.get("nodes") or [])
-    for sg in ((wf.get("definitions") or {}).get("subgraphs") or []):
-        out.extend(sg.get("nodes") or [])
-    return [n for n in out if isinstance(n, dict)]
+    if is_api_workflow(wf):
+        return [dict(node, type=node["class_type"]) for node in wf.values()]
+    return [n for graph in graphs(wf) for n in graph.get("nodes") or [] if isinstance(n, dict)]
 
 
 def subgraph_ids(wf):
-    return {sg.get("id") for sg in ((wf.get("definitions") or {}).get("subgraphs") or []) if sg.get("id")}
+    return {g["id"] for g in graphs(wf) if g is not wf and isinstance(g.get("id"), str)}
 
 
 def norm(name):
@@ -442,20 +453,24 @@ def _hf_direct(url):
 
 
 def collect_models(wf):
-    """Модели воркфлоу: [{'name','folder','url','source','manual'}].
-    Источники: properties.models у узлов (name/url/directory) и ссылки в заметках; папка берётся из заголовка
+    from nd_dependencies import analyze
+    return analyze(wf, include_manual=True)
+
+
+def documented_models(wf):
+    """Ссылки из заметок: [{'name','folder','url','source','manual'}].
+    Папка берётся из заголовка
     вида **diffusion_models** выше по тексту или из пути ссылки Hugging Face. Страницы Civitai — manual=True."""
     out, seen = [], set()
 
-    def add(name, folder, url, source, manual=False):
-        key = (name.lower(), (folder or "").lower())
+    def add(name, folder, url, source, manual=False, metadata=None):
+        key = (name.lower(), (folder or "").lower(), url)
         if key not in seen:
             seen.add(key)
-            out.append(dict(name=name, folder=folder, url=url, source=source, manual=manual))
-    for n in walk_nodes(wf):
-        for m in ((n.get("properties") or {}).get("models") or []):
-            if isinstance(m, dict) and m.get("name"):
-                add(str(m["name"]), m.get("directory"), m.get("url"), "node")
+            row = dict(name=name, folder=folder, url=url, source=source, manual=manual)
+            if metadata:
+                row.update({k: metadata[k] for k in ("size", "sha256") if k in metadata})
+            out.append(row)
     for text in note_texts(wf):
         folder = None
         for line in text.splitlines():
@@ -463,7 +478,15 @@ def collect_models(wf):
             if st.startswith("#") or re.fullmatch(r"\*\*[^*]+\*\*:?", st):
                 folder = _model_dir_from_text(re.sub(r"^#+\s*", "", st))   # любой другой заголовок сбрасывает папку
                 continue
-            for title, url in re.findall(r"\[([^\]]*)\]\((https?://[^)\s]+)\)", line):
+            from nd_workflow_downloads import inspect_link
+            pattern = r"\[([^\]]*)\]\((https?://[^)\s]+)\)"
+            links = re.findall(pattern, line)
+            links.extend(("", u.rstrip(".,;")) for u in re.findall(r'https://[^\s<>"\]]+', re.sub(pattern,"",line)))
+            for title, url in links:
+                checked = inspect_link(url)
+                if not checked:
+                    continue
+                url, kind, remote = checked
                 path = _hf_direct(url)
                 if path and path.lower().endswith(MODEL_EXT):
                     first = path.split("/")[0]
@@ -471,8 +494,13 @@ def collect_models(wf):
                     if not f and path.lower().endswith(".gguf"):
                         f = "LLM"
                     add(path.split("/")[-1], f, url.replace("/blob/", "/resolve/"), "note")
+                elif kind == "file" and remote:
+                    add(remote, folder, url, "note")
+                elif kind == "file" and title.lower().endswith(MODEL_EXT):
+                    add(title, folder, url, "note")
                 elif "civitai" in url.lower() and "/models/" in url.lower():
-                    add(title.strip() or url, folder, url, "note", manual=True)
+                    add(title.strip() or "Civitai "+urlparse(url).path.split("models/")[-1].split("/")[0],
+                        folder, url, "note", manual=True)
     return out
 
 
@@ -480,8 +508,14 @@ def model_present(model, roots):
     """Есть ли файл модели в одном из корней моделей (папка/имя; имя может содержать подпапки)."""
     if model.get("manual") or not model.get("folder"):
         return False
-    rel = model["name"].replace("\\", "/")
-    return any((Path(r) / model["folder"] / rel).is_file() for r in roots)
+    from nd_resolution import Catalog
+    for root in roots:
+        section = dict(title="models", enabled=True, base=str(root), is_default=True,
+                       entries=[(model["folder"], [model["folder"]])])
+        state = Catalog(Path(root).parent, sections=[section]).lookup(model)
+        if state["matches"]:
+            return True
+    return False
 
 
 # ───────────────────────── файлы и архивы ─────────────────────────

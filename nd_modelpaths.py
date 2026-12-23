@@ -105,7 +105,14 @@ def parse(text, yaml_dir):
             block = (vals, indent)
         else:
             vals = [_unquote(v)] if v else []
-        cur["values"][k] = vals
+        if k in cur["values"] and k not in SERVICE_KEYS:
+            cur.setdefault("repeated", []).append(k)
+            if block:
+                block = (cur["values"][k], indent)
+            else:
+                cur["values"][k].extend(vals)
+        else:
+            cur["values"][k] = vals
     for s in sections:
         vals = s.pop("values")
         s["base_raw"] = (vals.get("base_path") or [""])[0]
@@ -138,7 +145,10 @@ def render(key, title, base, entries, is_default=False, enabled=True):
     out = [MARK + title, f"{key}:", f"    base_path: {_q(base)}"]
     if is_default:
         out.append("    is_default: true")
+    grouped = {}
     for t, paths in entries:
+        grouped.setdefault(t, []).extend(paths)
+    for t, paths in grouped.items():
         paths = [p.replace("\\", "/") for p in paths if p is not None]
         if len(paths) == 1:
             out.append(f"    {t}: {_q(paths[0]) if (' ' in paths[0] or ':' in paths[0] or not paths[0]) else paths[0]}")
@@ -385,33 +395,55 @@ def remove_link(link):
 
 # ─────────────────────────────── порядок поиска ───────────────────────────────
 
+def canonical(kind):
+    name = str(kind).strip().lower()
+    return LEGACY.get(name, name)
+
+
+def ordered_roots(comfy, sections, kind):
+    """Mirror folder_paths insertion order, including multiple is_default paths."""
+    key = canonical(kind)
+    own = {"diffusion_models": ("unet", "diffusion_models"), "text_encoders": ("text_encoders", "clip"),
+           "controlnet": ("controlnet", "t2i_adapter")}.get(key, (str(kind),))
+    rows = [(Path(comfy) / "models" / name, "build", False) for name in own]
+    for section in sections:
+        if not section["enabled"]:
+            continue
+        for name, folder in entry_paths(section):
+            if canonical(name) != key:
+                continue
+            path = Path(folder)
+            existing = next((r for r in rows if r[0] == path), None)
+            if existing and not section["is_default"]:
+                continue
+            if existing:
+                rows.remove(existing)
+            row = (path, section["title"], section["is_default"])
+            rows.insert(0 if row[2] else len(rows), row)
+    return rows
+
+
 def search_order(comfy, sections):
-    """{тип: [(путь, откуда)]} — где ComfyUI ищет модели. Пути с is_default — первыми, затем папка сборки,
-    затем остальные секции по порядку (так же, как folder_paths.add_model_folder_path)."""
-    comfy = Path(comfy)
-    order = {}
-    types = set()
-    models = comfy / "models"
+    types = {}
     try:
-        types |= {d.name for d in models.iterdir() if d.is_dir()}
+        for d in (Path(comfy) / "models").iterdir():
+            types[canonical(d.name)] = d.name
     except OSError:
         pass
-    for s in sections:
-        if s["enabled"]:
-            types |= {t for t, _ in s["entries"]}
-    for t in sorted(types, key=str.lower):
-        key = LEGACY.get(t, t)
-        own = models / t
+    for section in sections:
+        if section["enabled"]:
+            for t, _ in section["entries"]:
+                types.setdefault(canonical(t), t)
+    result = {}
+    for key, kind in sorted(types.items()):
         rows = []
-        if own.is_dir():
-            rows.append((str(own), "link" if is_link(own) else "build"))
-        order.setdefault(key, [])
-        front = []
-        for s in sections:
-            if not s["enabled"]:
-                continue
-            for et, p in entry_paths(s):
-                if LEGACY.get(et, et) == key and et == t:
-                    (front if s["is_default"] else rows).append((p, s["title"]))
-        order[key] = front + order[key] + rows
-    return {k: v for k, v in order.items() if v}
+        for path, source, _ in ordered_roots(comfy, sections, kind):
+            if source == "build":
+                if not os.path.lexists(path):
+                    continue
+                if is_link(path):
+                    source = "link"
+            rows.append((str(path), source))
+        if rows:
+            result[key if key in LEGACY.values() else kind] = rows
+    return result

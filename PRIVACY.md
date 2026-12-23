@@ -2,6 +2,8 @@
 
 **English** · [Русский](#политика-конфиденциальности--расширение-nd-launcher) · [中文](#隐私政策--nd-launcher-浏览器扩展)
 
+[Launcher data](docs/DATA.md) · [Данные лаунчера](docs/DATA.ru.md) · [启动器数据](docs/DATA.zh-CN.md)
+
 Last updated: 2026-10-25
 
 The **ND Launcher — Model Downloads** browser extension is a companion to the free, open-source desktop app [ND · ComfyUI Launcher](https://github.com/neural-dreamer/ND-ComfyUI-Launcher). It hands model downloads from Hugging Face, Civitai.com, Civitai.red and ModelScope.cn over to the launcher running on the same computer.

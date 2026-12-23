@@ -6,10 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import nd_operations as ops
 
 SOURCE = Path(__file__).resolve().parents[1] / 'nd_launcher.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
@@ -22,7 +26,7 @@ def load_logic():
     nodes += [n for n in cls.body if getattr(n, 'name', '') in
               {'update_comfy', '_render_launcher_update', '_on_bridge',
                '_check_launcher_update', '_on_launcher_updates_toggled'}]
-    ns = dict(re=re, json=json, base64=base64, html=html, os=os,
+    ns = dict(re=re, json=json, base64=base64, html=html, os=os, ops=ops,
               VERSION='1.1.3', REPO_URL='https://github.com/neural-dreamer/ND-ComfyUI-Launcher',
               APP_TITLE='test', tr=lambda text, *args: text.format(*args), C={'CYAN': '#00e5ff'},
               QMessageBox=SimpleNamespace(warning=Mock()))
@@ -100,6 +104,7 @@ class UpdateTests(unittest.TestCase):
                                          cfg={'keep_cuda_torch': True}, _torch_version=lambda: '2.9.1+cu130',
                                          _torch_guard=Mock())
                 self.ns['update_comfy'](window, deps)
+                self.assertEqual(window.tasks.run.call_args.kwargs["operation"], ops.UPDATE)
                 steps = window.tasks.run.call_args.args[1]
                 self.assertEqual(steps[0][2], ['/d', '/c', f'call {script} nopause <nul'])
                 self.assertEqual(steps[0][3], upd)

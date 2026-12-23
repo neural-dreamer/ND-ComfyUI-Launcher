@@ -1,0 +1,175 @@
+{
+  "solid": {
+    "name": "solid",
+    "purpose": "Invert a solid colour",
+    "version": 1,
+    "graph_sha256": "44c2af717cf435f502bdbbafd93ed9127f05a3419dce675eda8b71558bd3b10f",
+    "registration": "manual",
+    "hints": [],
+    "mode": "single",
+    "controls": {
+      "color": {
+        "nodes": [
+          "1"
+        ],
+        "input": "color",
+        "minimum": 0,
+        "maximum": 16777215,
+        "type": "integer"
+      }
+    },
+    "reference": null,
+    "fixed": "all other graph inputs except generated storage names",
+    "output": {
+      "nodes": [
+        "3"
+      ],
+      "type": "PNG",
+      "width": 128,
+      "height": 128,
+      "frames": 1
+    },
+    "components": [
+      "EmptyImage",
+      "ImageInvert",
+      "SaveImage"
+    ],
+    "model_sha256": null,
+    "comfy": "0.48.0",
+    "success": "completed + matching prompt + decoded PNG per output + persisted digest"
+  },
+  "reference": {
+    "name": "reference",
+    "purpose": "Quantize a reference",
+    "version": 1,
+    "graph_sha256": "6285854c93e8b91e3b628dcb3349c5183088ac317628456bad8d0a34bf7dc796",
+    "registration": "reviewed",
+    "hints": [
+      [
+        "3",
+        "colors"
+      ]
+    ],
+    "mode": "single",
+    "controls": {
+      "colors": {
+        "nodes": [
+          "3"
+        ],
+        "input": "colors",
+        "minimum": 4,
+        "maximum": 128,
+        "type": "integer"
+      }
+    },
+    "reference": {
+      "type": "PNG",
+      "size": 512,
+      "source": "owner_input"
+    },
+    "fixed": "all other graph inputs except generated storage names",
+    "output": {
+      "nodes": [
+        "4"
+      ],
+      "type": "PNG",
+      "width": 256,
+      "height": 256,
+      "frames": 1
+    },
+    "components": [
+      "ImageQuantize",
+      "ImageScale",
+      "LoadImage",
+      "SaveImage"
+    ],
+    "model_sha256": null,
+    "comfy": "0.48.0",
+    "success": "completed + matching prompt + decoded PNG per output + persisted digest"
+  },
+  "variants": {
+    "name": "variants",
+    "purpose": "Four seeded palettes",
+    "version": 1,
+    "graph_sha256": "1202616846923302e00ea494f48545a83377bc0acb09b13d7f655e818d7e7796",
+    "registration": "reviewed",
+    "hints": [],
+    "mode": "preview",
+    "controls": {
+      "seed": {
+        "nodes": [
+          "3",
+          "6",
+          "9",
+          "12"
+        ],
+        "input": "seed",
+        "minimum": 0,
+        "maximum": 2147483644,
+        "type": "integer"
+      }
+    },
+    "reference": {
+      "type": "PNG",
+      "size": 512,
+      "source": "owner_input"
+    },
+    "fixed": "all other graph inputs except generated storage names",
+    "output": {
+      "nodes": [
+        "5",
+        "8",
+        "11",
+        "14"
+      ],
+      "type": "PNG",
+      "width": 224,
+      "height": 224,
+      "frames": 1
+    },
+    "components": [
+      "ImageAddNoise",
+      "ImageQuantize",
+      "ImageScale",
+      "LoadImage",
+      "SaveImage"
+    ],
+    "model_sha256": null,
+    "comfy": "0.48.0",
+    "success": "completed + matching prompt + decoded PNG per output + persisted digest"
+  },
+  "enlarge": {
+    "name": "enlarge",
+    "purpose": "RealESRGAN x2 on one approved preview",
+    "version": 1,
+    "graph_sha256": "e6e7024b7d6d550ba0e54f912b93b462ffde2a3c7c6de70e2ff7f29b391aef4b",
+    "registration": "reviewed",
+    "hints": [],
+    "mode": "selection",
+    "controls": {},
+    "reference": {
+      "type": "PNG",
+      "size": 224,
+      "source": "verified_preview"
+    },
+    "fixed": "all other graph inputs except generated storage names",
+    "output": {
+      "nodes": [
+        "4"
+      ],
+      "type": "PNG",
+      "width": 448,
+      "height": 448,
+      "frames": 1
+    },
+    "components": [
+      "ImageUpscaleWithModel",
+      "LoadImage",
+      "SaveImage",
+      "UpscaleModelLoader"
+    ],
+    "model_sha256": "c830d067d54fc767b9543a8432f36d91bc2de313584e8bbfe4ac26a47339e899",
+    "comfy": "0.48.0",
+    "success": "completed + matching prompt + decoded PNG per output + persisted digest"
+  }
+}

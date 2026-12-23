@@ -1,9 +1,10 @@
 @echo off
 chcp 65001 >nul
 setlocal
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
-rem Builds ND_Launcher.exe on your computer.
+rem Builds ND_Launcher.exe and ND_Launcher_MCP.exe on your computer.
 rem Requires regular Python 3.10+ from python.org (not the ComfyUI python_embeded).
 rem Build dependencies are installed in .build_venv and do not modify system Python.
 
@@ -31,14 +32,18 @@ if not exist "brand\example.png" echo [ND] brand\example.png is missing; replace
 echo [ND] Downloading link icons...
 "%PY%" nd_launcher.py --fetch-icons
 "%PY%" tools\make_version_info.py
+if errorlevel 1 goto fail
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher_MCP.spec
+if errorlevel 1 goto fail
+echo [ND] + %~dp0dist\ND_Launcher_MCP.exe
 
 echo [ND] Building the EXE...
-"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --onefile --windowed --name ND_Launcher --icon nd_icon.ico --version-file version_info.txt --noupx --add-data "brand;brand" --hidden-import nd_i18n nd_launcher.py
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN ND_Launcher.spec
 if errorlevel 1 goto fail
 
 echo.
 echo [ND] Done: %~dp0dist\ND_Launcher.exe
-echo [ND] Place ND_Launcher.exe in the root of your portable ComfyUI installation, next to python_embeded and ComfyUI.
+echo [ND] Place ND_Launcher.exe and ND_Launcher_MCP.exe in the root of your portable ComfyUI installation, next to python_embeded and ComfyUI.
 explorer "%~dp0dist"
 pause
 exit /b 0

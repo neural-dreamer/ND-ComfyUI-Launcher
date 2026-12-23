@@ -19,7 +19,9 @@
 Для коммитов git отдельно записываются хеш и адрес репозитория — это только для сравнения точек:
 восстановление идёт из файлов и не требует ни git, ни интернета.
 """
+from contextlib import contextmanager
 import datetime
+import stat
 import gzip
 import hashlib
 import json
@@ -30,6 +32,7 @@ import shutil
 import threading
 import time
 import zlib
+from weakref import WeakValueDictionary
 from concurrent.futures import ThreadPoolExecutor
 
 FORMAT = "nd-backup"
@@ -50,6 +53,44 @@ WORKERS = max(1, min(4, (os.cpu_count() or 2)))
 
 class Cancelled(Exception):
     pass
+
+
+class BackupError(OSError):
+    """A stable reason code for the presentation layer."""
+
+    def __init__(self, reason, detail=""):
+        self.reason = reason
+        self.detail = str(detail)
+        super().__init__(reason + (": " + self.detail if self.detail else ""))
+
+
+@contextmanager
+def store_lock(store):
+    """OS byte lock shared by every build in this store. Never unlink a lock file."""
+    try:
+        store = Path(store).resolve()
+        store.mkdir(parents=True, exist_ok=True)
+        handle = (store / ".nd-backup.lock").open("a+b")
+    except OSError as exc:
+        raise BackupError("lock", exc) from exc
+    with handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise BackupError("lock", exc) from exc
+        # Closing the descriptor releases the lock even after process termination.
+        yield
+
+
+def _check_cancel(cancel):
+    if cancel and cancel():
+        raise Cancelled()
 
 
 def default_store(root):
@@ -74,18 +115,31 @@ def _skip_file(name, size):
     return os.path.splitext(low)[1] in MODEL_EXT and size > BIG_MODEL
 
 
-def scan(root, areas=AREAS, store=None, cancel=None):
+def scan(root, areas=AREAS, store=None, cancel=None, errors=None):
     """Файлы сборки по областям: {область: {путь: (размер, mtime_ns)}}. Пути — относительно корня, через '/'."""
     root = Path(root)
     store_real = os.path.normcase(os.path.realpath(store)) if store else None
+    def failed(exc):
+        if errors is None:
+            raise exc
+        errors.append(str(exc))
+
+    _check_cancel(cancel)
     result = {a: {} for a in areas}
     for area, rel in area_roots(root):
         if area not in areas:
             continue
         base = root / rel
-        if not base.is_dir():
+        try:
+            mode = base.stat().st_mode
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(str(base))
+        except FileNotFoundError:
             continue
-        for dirpath, dirnames, filenames in os.walk(base):
+        except OSError as exc:
+            failed(exc)
+            continue
+        for dirpath, dirnames, filenames in os.walk(base, onerror=failed):
             if cancel and cancel():
                 raise Cancelled()
             rel_dir = Path(dirpath).relative_to(root).as_posix()
@@ -95,7 +149,7 @@ def scan(root, areas=AREAS, store=None, cancel=None):
                 if d in SKIP_DIRS or d.startswith(".nd_hf_") or (area == "comfy" and sub in COMFY_EXCLUDE):
                     continue
                 full = os.path.join(dirpath, d)
-                if os.path.islink(full):
+                if os.path.islink(full) or getattr(os.path, "isjunction", lambda _:False)(full):
                     continue
                 if store_real and os.path.normcase(os.path.realpath(full)) == store_real:
                     continue
@@ -105,9 +159,10 @@ def scan(root, areas=AREAS, store=None, cancel=None):
                 full = os.path.join(dirpath, f)
                 try:
                     st = os.stat(full, follow_symlinks=False)
-                except OSError:
+                except OSError as exc:
+                    failed(exc)
                     continue
-                if not os.path.isfile(full) or os.path.islink(full) or _skip_file(f, st.st_size):
+                if not stat.S_ISREG(st.st_mode) or os.path.islink(full) or _skip_file(f, st.st_size):
                     continue
                 result[area][f"{rel_dir}/{f}"] = (st.st_size, st.st_mtime_ns)
     return result
@@ -215,6 +270,8 @@ def _read_obj(path):
                 out = d.decompress(b)
                 if out:
                     yield out
+            if not d.eof or d.unused_data:
+                raise zlib.error("invalid object stream")
             tail = d.flush()
             if tail:
                 yield tail
@@ -223,13 +280,19 @@ def _read_obj(path):
 
 
 def _norm_root(root):
-    return os.path.normcase(os.path.abspath(str(root)))
+    return os.path.normcase(os.path.realpath(str(root)))
+
+
+def _check_id(point_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", point_id):
+        raise BackupError("invalid", point_id)
 
 
 def load_point(store, point_id):
+    _check_id(point_id)
     with gzip.open(Path(store) / "points" / f"{point_id}.json.gz", "rt", encoding="utf-8") as f:
         data = json.load(f)
-    if data.get("format") != FORMAT:
+    if data.get("format") != FORMAT or data.get("id") != point_id or data.get("version") != FORMAT_VERSION:
         raise ValueError("Not an ND backup point")
     return data
 
@@ -237,9 +300,15 @@ def load_point(store, point_id):
 def _write_json(path, data, compress=False):
     tmp = Path(str(path) + ".tmp")
     opener = gzip.open if compress else open
-    with opener(tmp, "wt", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, path)
+    try:
+        with opener(tmp, "wt", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        with tmp.open("r+b") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def list_points(store, root=None):
@@ -257,6 +326,8 @@ def list_points(store, root=None):
                 data = json.loads(info.read_text(encoding="utf-8"))
             else:
                 data = load_point(store, pid)
+            if data.get("id") != pid or not isinstance(data.get("stats"), dict) or not data.get("areas"):
+                continue
         except Exception:
             continue
         if root is not None and _norm_root(data.get("root", "")) != _norm_root(root):
@@ -305,27 +376,49 @@ def _tmp_name(tmp_dir):
     return tmp_dir / f"{os.getpid()}_{threading.get_ident()}_{n}"
 
 
-def _put(chunks, store, tmp_dir, compress):
-    """Пишет поток кусков в хранилище (сжимая по пути) и считает SHA-256 исходных данных.
-    Возвращает (sha, байт на диске; 0 — такой объект уже был)."""
+# store_lock excludes other writers, but the workers of one snapshot share the store.
+# Keep locks only while there are holders or waiters, including during recompression.
+_object_locks = WeakValueDictionary()
+
+
+def _object_lock(sha):
+    with _tmp_lock:
+        return _object_locks.setdefault(sha, threading.Lock())
+
+
+@contextmanager
+def _staging(tmp_dir):
+    path = _tmp_name(tmp_dir)
+    stream = path.open("xb")
+    try:
+        with stream:
+            yield path, stream
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _put(chunks, store, tmp_dir, compress, cancel=None):
+    """Return (digest, stored length). None marks reuse, 0 is a new empty raw object."""
     h = hashlib.sha256()
-    tmp = _tmp_name(tmp_dir)
     c = zlib.compressobj(LEVEL) if compress else None
-    with open(tmp, "wb") as fo:
-        for b in chunks:
-            h.update(b)
-            fo.write(c.compress(b) if c else b)
+    with _staging(tmp_dir) as (tmp, fo):
+        for block in chunks:
+            _check_cancel(cancel)
+            h.update(block)
+            fo.write(c.compress(block) if c else block)
         if c:
             fo.write(c.flush())
-    sha = h.hexdigest()
-    if _obj(store, sha):
-        tmp.unlink()
-        return sha, 0
-    dst = Path(store) / "objects" / sha[:2] / (sha + (".z" if compress else ""))
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    stored = tmp.stat().st_size
-    os.replace(tmp, dst)
-    return sha, stored
+        stored = fo.tell()
+        fo.close()
+        sha = h.hexdigest()
+        with _object_lock(sha):
+            _check_cancel(cancel)
+            if _obj(store, sha):
+                return sha, None
+            dst = Path(store) / "objects" / sha[:2] / (sha + (".z" if compress else ""))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp, dst)
+            return sha, stored
 
 
 def _file_chunks(path):
@@ -333,59 +426,114 @@ def _file_chunks(path):
         yield from iter(lambda: f.read(CHUNK), b"")
 
 
-def _store_file(src, store, tmp_dir):
-    """Копирует файл в хранилище (сжатым, если есть смысл). Возвращает (sha, байт на диске)."""
-    return _put(_file_chunks(src), store, tmp_dir, _compressible(str(src)))
+def _store_file(src, store, tmp_dir, cancel=None):
+    return _put(_file_chunks(src), store, tmp_dir, _compressible(str(src)), cancel)
 
 
-_recompressing = set()
-
-
-def _recompress(store, sha, name, tmp_dir):
-    """Старый несжатый объект → сжатый. Необязательная операция: при любой ошибке объект остаётся как был."""
-    with _tmp_lock:
-        if sha in _recompressing:
-            return 0
-        _recompressing.add(sha)
-    try:
-        return _recompress_one(store, sha, name, tmp_dir)
-    except OSError:
-        return 0
-    finally:
-        with _tmp_lock:
-            _recompressing.discard(sha)
-
-
-def _recompress_one(store, sha, name, tmp_dir):
+def _recompress(store, sha, name, tmp_dir, cancel):
+    """Optional migration under the same digest lock as publication and verification."""
     raw = Path(store) / "objects" / sha[:2] / sha
-    if raw.is_file() and raw.with_name(sha + ".z").is_file():   # прошлое пережатие не успело убрать оригинал
-        raw.unlink()
-        return 0
-    raw = _obj(store, sha)
-    if not raw or raw.suffix == ".z" or not _compressible(name):
-        return 0
-    tmp = _tmp_name(tmp_dir)
-    c = zlib.compressobj(LEVEL)
-    with open(raw, "rb") as fi, open(tmp, "wb") as fo:
-        for b in iter(lambda: fi.read(CHUNK), b""):
-            fo.write(c.compress(b))
-        fo.write(c.flush())
-    before, after = raw.stat().st_size, tmp.stat().st_size
-    os.replace(tmp, raw.with_name(sha + ".z"))   # сначала появляется сжатый, потом исчезает старый
+    compressed = raw.with_name(sha + ".z")
+    if not raw.is_file():
+        return
+    if not compressed.is_file():
+        if not _compressible(name):
+            return
+        with _staging(tmp_dir) as (tmp, fo):
+            c = zlib.compressobj(LEVEL)
+            for block in _file_chunks(raw):
+                _check_cancel(cancel)
+                fo.write(c.compress(block))
+            fo.write(c.flush())
+            fo.close()
+            _check_cancel(cancel)
+            os.replace(tmp, compressed)
+    _verify(store, sha, raw.stat().st_size, cancel)
     raw.unlink()
-    return max(0, before - after)
 
 
 def _new_id():
     return datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + os.urandom(3).hex()
 
 
-def create(root, store, label="", reason="manual", areas=AREAS, keep=0, progress=None, cancel=None, extra=None):
+def complete(point):
+    return not (point.get("errors") or point["stats"].get("errors") or point.get("incomplete"))
+
+
+def _validate(point):
+    """Never infer a missing area or a malformed file list as an empty snapshot."""
+    files = point["files"]
+    if not isinstance(point.get("root"), str) or not point["root"] or not files or set(files) != set(point["areas"]) or not set(files) <= set(AREAS):
+        raise BackupError("invalid")
+    if any(not isinstance(v, dict) for v in files.values()):
+        raise BackupError("invalid")
+    if sum(len(v) for v in files.values()) != point["stats"]["files"]:
+        raise BackupError("invalid")
+    seen = set()
+    for area, entries in files.items():
+        prefixes = tuple(rel + "/" for a, rel in area_roots(None) if a == area)
+        for rel, (sha, size, mtime) in entries.items():
+            key = os.path.normcase(rel)
+            if (not rel.startswith(prefixes) or key in seen or ":" in rel or "\\" in rel
+                    or any(not part or part.endswith((" ", ".")) for part in rel.split("/"))
+                    or (area == "comfy" and any(rel.lower().startswith(d.lower() + "/") for d in COMFY_EXCLUDE))
+                    or not re.fullmatch("[0-9a-f]{64}", sha) or not isinstance(size, int) or size < 0
+                    or not isinstance(mtime, int)):
+                raise BackupError("invalid", rel)
+            seen.add(key)
+
+
+def _verify(store, sha, size, cancel=None, output=None):
+    path = _obj(store, sha)
+    if not path:
+        raise BackupError("missing", sha)
+    digest = hashlib.sha256()
+    count = 0
+    try:
+        for chunk in _read_obj(path):
+            _check_cancel(cancel)
+            count += len(chunk)
+            if count > size:
+                raise BackupError("damaged", sha)
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+    except zlib.error as exc:
+        raise BackupError("damaged", sha) from exc
+    if count != size or digest.hexdigest() != sha:
+        raise BackupError("damaged", sha)
+
+
+def create(root, store, label="", reason="manual", areas=AREAS, keep=0, progress=None, cancel=None,
+           extra=None, expected_prune=None):
+    with store_lock(store):
+        return _create(root, store, label, reason, areas, keep, progress, cancel, extra, expected_prune)
+
+
+def _create(root, store, label="", reason="manual", areas=AREAS, keep=0, progress=None, cancel=None,
+            extra=None, expected_prune=None, owned_locks=()):
     """Создаёт точку восстановления. progress(доля 0..1, текст). Возвращает сводку точки."""
     root, store = Path(root), Path(store)
     say = progress or (lambda *_: None)
     say(0.0, "scan")
-    files = scan(root, areas, store, cancel)
+    errors = []
+    if (root / ".nd-restore-pending").exists():
+        raise BackupError("pending", root / ".nd-restore-pending")
+    if not root.is_dir():
+        raise BackupError("invalid", root)
+    def inventory(failures=None):
+        files = scan(root, areas, store, cancel, failures)
+        # Use the same inventory on both sides of the consistency check. Never
+        # hide locks we did not acquire or put temporary locks into a restore.
+        for lock in owned_locks:
+            rel = lock.relative_to(root).as_posix()
+            for entries in files.values():
+                entries.pop(rel, None)
+        return files
+
+    files = inventory(errors)
+    if not errors and not any(files.values()):
+        errors.append("Empty snapshot")
     cache = _hash_cache(store, root)
     tmp_dir = store / "objects" / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -402,42 +550,59 @@ def create(root, store, label="", reason="manual", areas=AREAS, keep=0, progress
                 say(progress_state["done"] / total, rel)
 
     def work(rel, size, mtime):
-        """→ (sha | None, новые байты, байты на диске, ошибка). Выполняется в потоках: zlib и чтение отпускают GIL."""
+        """Return the digest, newly stored bytes (None for reuse), and any error."""
         if cancel and cancel():
             raise Cancelled()
         c = cache.get(rel)
         try:
-            if c and c[0] == size and c[1] == mtime and _obj(store, c[2]):
-                _recompress(store, c[2], rel, tmp_dir)   # объекты прежних версий пережимаются заодно
-                return c[2], 0, 0, None
-            sha, stored = _store_file(root / rel, store, tmp_dir)
-            return sha, size, stored, None
+            src = root / rel
+            cached = (c and c[0] == size and c[1] == mtime and _obj(store, c[2])
+                      and _same(src, c[2], size))
+            if cached:
+                sha, stored = c[2], None
+            else:
+                sha, stored = _store_file(src, store, tmp_dir, cancel)
+            with _object_lock(sha):
+                _check_cancel(cancel)
+                if cached:
+                    try:
+                        _recompress(store, sha, rel, tmp_dir, cancel)
+                    except OSError:
+                        pass  # Optional only. Verification of the selected object is mandatory.
+                _verify(store, sha, size, cancel)
+            st = src.stat()
+            if (st.st_size, st.st_mtime_ns) != (size, mtime):
+                raise BackupError("changed", rel)
+            return sha, stored, None
         except OSError as e:
-            return None, 0, 0, f"{rel}: {e}"
+            return None, None, f"{rel}: {e}"
         finally:
             tick(size, rel)
 
     new_bytes = new_files = stored_bytes = 0
-    manifest_files, errors = {}, []
+    manifest_files = {}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         try:
             for area, entries in files.items():
                 out = manifest_files[area] = {}
                 jobs = [(rel, size, mtime, pool.submit(work, rel, size, mtime)) for rel, (size, mtime) in entries.items()]
                 for rel, size, mtime, fut in jobs:
-                    sha, new, stored, err = fut.result()
+                    sha, stored, err = fut.result()
                     if err:
                         errors.append(err)
                         continue
                     out[rel] = [sha, size, mtime]
-                    if new:
-                        new_bytes += new
+                    if stored is not None:
+                        new_bytes += size
                         new_files += 1
                         stored_bytes += stored
         except BaseException:
             pool.shutdown(wait=True, cancel_futures=True)
             raise
     say(1.0, "summary")
+    _check_cancel(cancel)
+    if not errors and files != inventory():
+        errors.append("Build changed during backup")
     pid = _new_id()
     data = {"format": FORMAT, "version": FORMAT_VERSION, "id": pid,
             "created": datetime.datetime.now().isoformat(timespec="seconds"), "created_ns": time.time_ns(),
@@ -449,14 +614,23 @@ def create(root, store, label="", reason="manual", areas=AREAS, keep=0, progress
                       "disk_bytes": _disk_bytes(store, manifest_files), "errors": len(errors)},
             "errors": errors[:200], "files": manifest_files}
     if extra:
+        if extra.keys() & data.keys():
+            raise ValueError("Reserved point metadata")
         data.update(extra)
+    data["incomplete"] = bool(errors)
+    _validate(data)
+    _check_cancel(cancel)
     pdir = store / "points"
     pdir.mkdir(parents=True, exist_ok=True)
     info = {k: v for k, v in data.items() if k not in ("files", "errors")}
     _write_json(pdir / f"{pid}.info.json", info)
     _write_json(pdir / f"{pid}.json.gz", data, compress=True)   # точка появляется только целиком
-    if keep and keep > 0:
-        prune(store, root, keep)
+    _check_cancel(cancel)
+    if keep and keep > 0 and not errors and reason != "before-restore" and set(areas) == set(AREAS):
+        try:
+            _prune(store, root, keep, pid, expected_prune, cancel)
+        except (OSError, ValueError, KeyError, TypeError, EOFError, zlib.error) as exc:
+            data["cleanup_deferred"] = str(exc)
     data.pop("files")
     return data
 
@@ -484,53 +658,116 @@ def fill_disk_sizes(store, points):
             st["disk_bytes"] = _disk_bytes(store, load_point(store, p["id"])["files"])
             info = Path(store) / "points" / f"{p['id']}.info.json"
             if info.is_file():
-                data = json.loads(info.read_text(encoding="utf-8"))
-                data.setdefault("stats", {})["disk_bytes"] = st["disk_bytes"]
-                _write_json(info, data)
+                with store_lock(store):
+                    data = json.loads(info.read_text(encoding="utf-8"))
+                    data.setdefault("stats", {})["disk_bytes"] = st["disk_bytes"]
+                    _write_json(info, data)
         except Exception:
             pass
     return points
 
 
+def delete_points(store, ids, collect=True):
+    with store_lock(store):
+        for pid in ids:
+            _check_id(pid)
+            _delete(store, pid)
+        return _gc(store) if collect else 0
+
+
 def delete_point(store, point_id, collect=True):
+    return delete_points(store, (point_id,), collect)
+
+
+def _delete(store, point_id):
     for p in (Path(store) / "points" / f"{point_id}.json.gz", Path(store) / "points" / f"{point_id}.info.json"):
         if p.is_file():
             p.unlink()
-    if collect:
-        return gc(store)
-    return 0
+
+
+
+def retention_plan(points, keep, pending=True):
+    """Input newest first. A regular full backup consumes one slot."""
+    if keep <= 0:
+        return []
+    good = [p for p in points if complete(p) and set(p["areas"]) == set(AREAS)]
+    return good[keep - int(pending):]
 
 
 def prune(store, root, keep):
-    """Оставляет keep новейших точек этой сборки, остальные удаляет вместе с ненужными файлами."""
-    pts = list_points(store, root)
-    for p in pts[keep:]:
-        delete_point(store, p["id"], collect=False)
-    return gc(store) if len(pts) > keep else 0
+    with store_lock(store):
+        return _prune(store, root, keep)
+
+
+def _catalog(store):
+    # Unlike glob, listdir must propagate access errors before garbage collection.
+    folder = Path(store) / "points"
+    for name in os.listdir(folder):
+        if name.endswith(".json.gz"):
+            point = load_point(store, name[:-8])
+            _validate(point)
+            yield point
+
+
+def _prune(store, root, keep, new_id=None, expected=None, cancel=None):
+    if keep <= 0:
+        return 0
+    current = []
+    for point in _catalog(store):
+        _check_cancel(cancel)
+        if _norm_root(point["root"]) == _norm_root(root):
+            point.pop("files")
+            current.append(point)
+    current.sort(key=lambda p: (p["created"], p.get("created_ns", 0)), reverse=True)
+    if new_id and (not current or current[0]["id"] != new_id or not complete(current[0])):
+        raise BackupError("changed")
+    expired = retention_plan(current, keep, pending=False)
+    if expected is not None and set(expected) != {p["id"] for p in expired}:
+        raise BackupError("changed")
+    _check_cancel(cancel)
+    for point in expired:
+        _delete(store, point["id"])
+    return _gc(store) if expired else 0
 
 
 def gc(store):
-    """Удаляет из хранилища файлы, на которые не ссылается ни одна точка (любой сборки). Возвращает байты."""
+    with store_lock(store):
+        return _gc(store)
+
+
+def _linked(path):
+    st = os.lstat(path)
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _gc(store):
     store = Path(store)
     used = set()
-    for p in (store / "points").glob("*.json.gz"):
-        try:
-            for area in load_point(store, p.name[:-8])["files"].values():
+    try:
+        for point in _catalog(store):
+            for area in point["files"].values():
                 used.update(v[0] for v in area.values())
-        except Exception:
-            return 0   # не смогли прочитать точку — ничего не удаляем, чтобы её не повредить
+    except Exception:
+        return 0  # Any doubt about references means no object deletion.
     freed = 0
     objects = store / "objects"
-    if not objects.is_dir():
+    if not objects.is_dir() or _linked(objects):
         return 0
     for sub in objects.iterdir():
-        if not sub.is_dir():
+        if (not sub.is_dir() or _linked(sub)
+                or not (sub.name == "tmp" or re.fullmatch("[0-9a-f]{2}", sub.name))):
             continue
         for f in sub.iterdir():
-            if sub.name == "tmp" or f.name.removesuffix(".z") not in used:
+            if sub.name == "tmp":
+                disposable = re.fullmatch(r"[0-9]+_[0-9]+_[0-9]+", f.name)
+            else:
+                sha = f.name.removesuffix(".z")
+                disposable = re.fullmatch("[0-9a-f]{64}", sha) and sha not in used
+            if disposable and f.is_file() and not _linked(f):
                 try:
-                    freed += f.stat().st_size
+                    size = f.stat().st_size
                     f.unlink()
+                    freed += size
                 except OSError:
                     pass
     return freed
@@ -549,15 +786,13 @@ def store_size(store):
 
 # ───────────────────────────── восстановление ─────────────────────────────
 
-def _same(path, sha, size, mtime):
+def _same(path, sha, size):
     try:
         st = os.stat(path)
-    except OSError:
+    except FileNotFoundError:
         return False
     if st.st_size != size:
         return False
-    if st.st_mtime_ns == mtime:
-        return True
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(CHUNK), b""):
@@ -565,85 +800,158 @@ def _same(path, sha, size, mtime):
     return h.hexdigest() == sha
 
 
-def restore(root, store, point_id, areas=AREAS, progress=None, cancel=None):
-    """Приводит выбранные области сборки к состоянию точки.
-    Лишние файлы (которых не было в точке) переносятся в <store>/trash/<время>/, а не удаляются.
-    Возвращает dict(written, moved, errors, trash)."""
-    root, store = Path(root), Path(store)
-    say = progress or (lambda *_: None)
-    point = load_point(store, point_id)
-    areas = [a for a in areas if a in point.get("files", {})]
-    say(0.0, "scan")
-    current = scan(root, areas, store, cancel)
-    missing = [v[0] for a in areas for v in point["files"][a].values() if not _obj(store, v[0])]
-    if missing:
-        raise FileNotFoundError(f"Backup store is incomplete: {len(missing)} files are missing")
-    trash = store / "trash" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    total = sum(v[1] for a in areas for v in point["files"][a].values()) or 1
-    done = written = moved = 0
-    errors = []
-    last = 0.0
-    for area in areas:
-        want = point["files"][area]
-        for rel, (sha, size, mtime) in want.items():
-            if cancel and cancel():
-                raise Cancelled()
-            dst = root / rel
+def _destination(root, rel, store):
+    dst = root / rel
+    resolved = dst.resolve()
+    if resolved != dst or not resolved.is_relative_to(root) or resolved.is_relative_to(store):
+        raise BackupError("invalid", rel)
+    return dst
+
+
+def restore(root, store, point_id, areas=AREAS, progress=None, cancel=None, *,
+            save_first=False, keep=0, own_build=False, preflight=None):
+    """Hold one store lock across preflight, optional insurance and rollback."""
+    root, store = Path(root).resolve(), Path(store).resolve()
+    with store_lock(store):
+        point = load_point(store, point_id)
+        _validate(point)
+        if own_build and _norm_root(point["root"]) != _norm_root(root):
+            raise BackupError("changed")
+        if not complete(point):
+            raise BackupError("partial")
+        selected = tuple(dict.fromkeys(areas))
+        if not selected or not set(selected) <= set(point["files"]):
+            raise BackupError("invalid")
+        if (root / ".nd-restore-pending").exists():
+            raise BackupError("pending", root / ".nd-restore-pending")
+        say = progress or (lambda *_: None)
+        say(0.0, "scan")
+        before = scan(root, selected, store, cancel)
+        if preflight:
+            preflight(point, before)
+        targets = {rel: value for a in selected for rel, value in point["files"][a].items()}
+        current = {rel: value for a in selected for rel, value in before[a].items()}
+        for rel in current.keys() | targets.keys():
+            _destination(root, rel, store)
+        total = sum(v[1] for v in targets.values()) or 1
+        verified = 0
+        for rel, (sha, size, _) in targets.items():
+            _check_cancel(cancel)
             try:
-                if not _same(dst, sha, size, mtime):
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = dst.with_name(dst.name + ".ndrestore")
-                    h = hashlib.sha256()
-                    try:
-                        with open(tmp, "wb") as fo:
-                            for b in _read_obj(_obj(store, sha)):
-                                h.update(b)
-                                fo.write(b)
-                    except zlib.error:
-                        h = None
-                    if h is None or h.hexdigest() != sha:   # повреждённый объект в хранилище не должен попасть в сборку
-                        os.remove(tmp)
-                        raise OSError("damaged in backup storage")
-                    os.replace(tmp, dst)
-                    os.utime(dst, ns=(mtime, mtime))
-                    written += 1
-            except OSError as e:
-                errors.append(f"{rel}: {e}")
-            done += size
-            now = time.monotonic()
-            if now - last > 0.3:
-                last = now
-                say(done / total, rel)
-        for rel in current.get(area, {}):
-            if rel in want:
-                continue
-            try:
+                _verify(store, sha, size, cancel)
+            except BackupError as exc:
+                if exc.reason != "damaged":
+                    raise
+                return dict(written=0, moved=0, errors=[rel], trash="", damaged=True)
+            verified += size
+            say(.3 * verified / total, "verify")
+
+        safety = None
+        if save_first:
+            safety = _create(root, store, reason="before-restore", cancel=cancel,
+                             progress=lambda frac, text: say(.3 + .3 * frac, "safety"))
+            if not complete(safety):
+                raise BackupError("partial")
+        _check_cancel(cancel)
+        target_names = {os.path.normcase(r) for r in targets}
+        extras = [rel for rel in current if os.path.normcase(rel) not in target_names]
+        trash = store / "trash" / _new_id()
+        root.mkdir(parents=True, exist_ok=True)
+        work = root / ".nd-restore-pending"
+        work.mkdir()
+        undo, changed = [], []
+        preserve = False
+        try:
+            # Prepare all replacements before changing a single working file.
+            done = 0
+            for rel, (sha, size, mtime) in targets.items():
+                _check_cancel(cancel)
+                if not _same(root / rel, sha, size):
+                    stage = work / "new" / rel
+                    stage.parent.mkdir(parents=True, exist_ok=True)
+                    with stage.open("xb") as out:
+                        _verify(store, sha, size, cancel, out)
+                    os.utime(stage, ns=(mtime, mtime))
+                    changed.append(rel)
+                done += size
+                say(.6 + .35 * done / total, rel)
+            for rel in extras:
+                _check_cancel(cancel)
                 target = trash / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(root / rel), str(target))
-                moved += 1
-            except OSError as e:
-                errors.append(f"{rel}: {e}")
-    # пустые папки, оставшиеся после переноса лишних файлов
-    for area, rel_base in area_roots(root):
-        if area not in areas or not (root / rel_base).is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(root / rel_base, topdown=False):
-            rel_dir = Path(dirpath).relative_to(root).as_posix()
-            if rel_dir == rel_base or (area == "comfy" and any(rel_dir == x or rel_dir.startswith(x + "/") for x in COMFY_EXCLUDE)):
+                shutil.copy2(root / rel, target)
+            if before != scan(root, selected, store, cancel):
+                raise BackupError("changed")
+            _check_cancel(cancel)
+            # Record original names outside scanned areas for recovery after a forced exit.
+            _write_json(work / "plan.json", dict(point=point_id, changed=changed, extras=extras,
+                                                 safety=safety["id"] if safety else None))
+            for rel in changed + extras:
+                _check_cancel(cancel)
+                dst = _destination(root, rel, store)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                old = None
+                if dst.exists():
+                    old = work / "old" / rel
+                    old.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(dst, old)
+                undo.append((dst, old))
+                if rel in targets:
+                    os.replace(work / "new" / rel, dst)
+            _check_cancel(cancel)
+        except BaseException as exc:
+            for dst, old in reversed(undo):
+                try:
+                    if old is None:
+                        dst.unlink(missing_ok=True)
+                    else:
+                        os.replace(old, dst)
+                except OSError:
+                    preserve = True
+            if preserve:
+                raise BackupError("pending", work) from exc
+            raise
+        finally:
+            if not preserve:
+                shutil.rmtree(work, onerror=_remove_readonly)
+                if work.exists():
+                    raise BackupError("pending", work)
+        _empty_dirs(root, selected, store, extras)
+        say(1.0, "done")
+        return dict(written=len(changed), moved=len(extras), errors=[],
+                    trash=str(trash) if extras else "", safety=safety,
+                    deferred=bool(safety and retention_plan(list_points(store, root), keep, pending=False)))
+
+
+def _remove_readonly(fn, path, error):
+    # Windows Git packs can carry a read-only attribute into the undo directory.
+    if isinstance(error[1], PermissionError):
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            fn(path)
+        except OSError:
+            pass
+
+
+def _empty_dirs(root, areas, store, extras):
+    # Only visit parents of files we actually moved. Do not walk model directories.
+    bases = {root / rel for area, rel in area_roots(root) if area in areas}
+    parents = set()
+    for rel in extras:
+        for folder in (root / rel).parents:
+            if folder == root or folder in bases:
+                break
+            parents.add(folder)
+    for folder in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        try:
+            if folder.resolve() != folder or folder.is_relative_to(store):
                 continue
-            try:
-                entries = os.listdir(dirpath)
-                # папка, от которой остался только кэш Python, иначе стала бы «пустым пакетом» для import
-                if entries == ["__pycache__"]:
-                    shutil.rmtree(os.path.join(dirpath, "__pycache__"), ignore_errors=True)
-                    entries = os.listdir(dirpath)
-                if not entries:
-                    os.rmdir(dirpath)
-            except OSError:
-                pass
-    say(1.0, "done")
-    return {"written": written, "moved": moved, "errors": errors, "trash": str(trash) if moved else ""}
+            cache = folder / "__pycache__"
+            if os.listdir(folder) == ["__pycache__"] and not _linked(cache):
+                shutil.rmtree(cache)
+            folder.rmdir()
+        except OSError:
+            pass
 
 
 # ───────────────────────────── сравнение ─────────────────────────────

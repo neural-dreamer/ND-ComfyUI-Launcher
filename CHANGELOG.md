@@ -5,6 +5,30 @@ Each version's section is used as the notes of its GitHub release.
 
 ## [Unreleased]
 
+## [1.4.0]
+
+[English](docs/RELEASE.md) · [Русский](docs/RELEASE.ru.md) · [中文](docs/RELEASE.zh-CN.md)
+
+- Search LoRA Manager cards and request Civitai downloads through the manager installed in managed ComfyUI.
+- Run supported nested workflows in the background. Select a unique output automatically or choose from the available outputs. Open a separate editor copy when conversion requires it and the client has permission.
+- Retrieve verified MP4 files and run video upscaling in workflows that support it.
+- Reconnect compact MCP clients after a launcher restart. Distinguish temporary preflight failures from uncertain submissions to avoid duplicate runs.
+- Keep graph details available without a description file. Fix misleading console errors for zero failure counts and Unicode output when redirecting Windows build logs.
+- Fixed subfolder paths for model loaders and result verification for graphs with whole-number float inputs.
+- Create and edit ComfyUI workflow copies over REST and MCP. Support groups, subgraphs, notes, version checks, undo, offline JSON export and opening a separate editor tab. Existing clients retain their permissions.
+- Preview and run a single output from a versioned workflow copy without registering it. Add separate permissions for unregistered runs and third-party code. Keep existing permissions. Retry safely with the same intent ID and ticket.
+- Grant workflow fields per client, save profiles, pause access and preview model, LoRA and variant changes before queueing. Add optional daily limits. Keep existing grants and upload sizes. Fix clipping of the upload label.
+- Report MCP tool counts and notify clients when permissions change on the next call. Check versions even when a package has submodules. Current packages return success without an update plan. Distinguish Python caches from local edits and explain startup signals and missing external folders.
+- Transfer large workflow files in verified chunks, attach companion files, retrieve original OpenEXR data, and view contact sheets for long videos. Set browser uploads and per-file, task and cache quotas separately.
+- Inspect dynamic node inputs, widget bindings and linked sources. Preview a single parameter without queuing a prompt or overwriting the workflow.
+- Theme-aware ticks on selected checkboxes. Read saved and open workflows with versioned search, paged details and separate text permissions.
+- Local REST API and MCP adapter 1.18.0 with up to 69 tools, permission presets, a setup wizard, approval notifications and an audit log. Inspect the build, control managed ComfyUI and review models, duplicates and workflow dependencies.
+- Find installed ComfyUI templates, download their JSON or open a copy in the editor. Inspect model references, Safetensors metadata and live node schemas. Check graph wiring without starting generation. The launcher installs or updates `ND_Launcher_Editor` automatically for clients allowed to read or open tabs. If ComfyUI is running, the change takes effect on the next launch from the launcher.
+- Register workflows, limit runs, review previews and retrieve PNG, MP4 and FLAC. Large results support resumable reads and SHA-256 checks. Start ComfyUI locally from the launcher. API generation requires ComfyUI 0.48.0 or later. Development and local builds are supported when their API is compatible. Tested with ComfyUI 0.48.0 and 0.49.3.
+- Collapse graph classes in the installer and workflow details by default. Fold the custom node list without losing installation choices.
+- Manage entire custom node packages, inspect dependencies and recover packages from trash. Restore points protect shared backup objects and create a safety copy before rollback.
+- Added Sakura, Frost and Lime Noir, adjustable tables and dividers, and compact disk indicators. Fixed duplicate browser launches, accidental wheel changes and unintended approval with Enter.
+
 ## [1.3.3] — 2026-11-17
 
 Hotfix: Corrected the launcher version and fixed false update notifications.

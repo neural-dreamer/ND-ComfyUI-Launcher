@@ -61,7 +61,9 @@ class TaskRunnerTests(unittest.TestCase):
         self.assertEqual(self.r.cur["last"], before)   # повтор — не прогресс
 
     def test_restart_reruns_step(self):
-        marker = Path(os.environ.get("TMPDIR", "/tmp")) / f"nd_tr_{os.getpid()}"
+        import tempfile
+        marker = Path(tempfile.gettempdir()) / f"nd_tr_{os.getpid()}"
+        self.addCleanup(marker.unlink, missing_ok=True)
         marker.unlink(missing_ok=True)
         code = ("import os,sys,time\nm=sys.argv[1]\n"
                 "if os.path.exists(m):\n    print('second'); sys.exit(0)\n"

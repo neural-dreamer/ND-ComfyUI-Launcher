@@ -73,6 +73,20 @@ class HTTPBridgeTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):self.request('/ping',origin='https://civitai.red')
         self.assertFalse(self.calls)
 
+    def test_denial_survives_split_post_body(self):
+        import http.client
+        import socket
+        import time
+        with socket.create_connection(self.server.httpd.server_address,timeout=2) as sock:
+            sock.sendall(b"POST /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-ND-Token: wrong\r\nContent-Length: 2\r\n\r\n")
+            time.sleep(.02)
+            sock.sendall(b"{}")
+            reply=http.client.HTTPResponse(sock)
+            reply.begin()
+            self.assertEqual(reply.status,403)
+            self.assertFalse(json.loads(reply.read())["ok"])
+        self.assertFalse(self.calls)
+
     def test_bad_payload_never_reaches_gui(self):
         with self.assertRaises(urllib.error.HTTPError):self.request('/prepare',payload(filename='x.exe'))
         self.assertFalse(self.calls)
@@ -85,11 +99,12 @@ class HandoffQueueTests(unittest.TestCase):
         method=next(n for n in cls.body if getattr(n,'name','')=='_on_browser_request')
         self.ns=dict(time=time,sys=SimpleNamespace(platform='win32'),os=__import__('os'),Path=Path,VERSION='1.1.3',tr=lambda s,*a:s.format(*a))
         exec(compile(ast.Module(body=[method],type_ignores=[]),'method','exec'),self.ns)
-        self.w=SimpleNamespace(cfg={'browser_capture':True},_browser_server=True,root=Path('.'),python_exe=Mock(),
+        self.w=SimpleNamespace(_service_busy=lambda:False,cfg={'browser_capture':True},_browser_server=True,root=Path('.'),python_exe=Mock(),
             _browser_reservations={},_browser_committed={},dl_queue=[],dl_paused=False,dl_tasks=Mock(),
-            _check_browser_destination=Mock(return_value=Path('/tmp/example.safetensors')),
+            _check_browser_destination=Mock(return_value=dict(dest=Path('/tmp/example.safetensors'), folder=Path('/tmp'))),
             go=Mock(),bring_to_front=Mock(),_dl_steps=Mock(return_value=['steps']),_render_dl_queue=Mock(),update_controls=Mock(),console=Mock())
         self.w.python_exe.is_file.return_value=True
+        self.w.operations=SimpleNamespace(target=SimpleNamespace(build_id='test-build'))
         self.w.dl_tasks.busy=False
 
     def call(self,action,data):
@@ -106,6 +121,7 @@ class HandoffQueueTests(unittest.TestCase):
         self.assertTrue(self.call('commit',{'request_id':p['request_id']})['ok'])
         self.assertTrue(self.call('prepare',p)['accepted'])
         self.assertEqual(len(self.w.dl_queue),1)
+        self.assertEqual(self.w.dl_queue[0]['build_id'],'test-build')
         self.w.dl_tasks.run.assert_called_once()
         self.w.go.assert_called_once_with("models")
         self.w.bring_to_front.assert_called_once_with(browser_handoff=True)

@@ -1,0 +1,64 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 192,
+      "height": 128,
+      "batch_size": 12,
+      "color": 6575241
+    }
+  },
+  "2": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "seed": 10,
+      "strength": 0.07
+    }
+  },
+  "3": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": "nd-tone.wav"
+    }
+  },
+  "4": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "2",
+        0
+      ],
+      "fps": 12.0,
+      "audio": [
+        "3",
+        0
+      ]
+    }
+  },
+  "5": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "4",
+        0
+      ],
+      "filename_prefix": "nd-media",
+      "format": "mp4",
+      "format.codec": "h264"
+    }
+  },
+  "6": {
+    "class_type": "SaveAudio",
+    "inputs": {
+      "audio": [
+        "3",
+        0
+      ],
+      "filename_prefix": "nd-audio"
+    }
+  }
+}

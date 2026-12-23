@@ -2,3 +2,10 @@
 # Готовому ND_Launcher.exe ничего ставить не нужно.
 PySide6-Essentials>=6.7,<7
 pyinstaller>=6.10
+psutil>=6.0
+tomli>=2.0; python_version < "3.11"
+
+packaging>=26.4
+requests>=2.32,<3
+Pillow>=11,<14
+av>=16,<20

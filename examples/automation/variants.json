@@ -1,0 +1,149 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "nd-reference.png"
+    }
+  },
+  "2": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": 224,
+      "height": 224,
+      "crop": "disabled"
+    }
+  },
+  "3": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ],
+      "seed": 200,
+      "strength": 0.012
+    }
+  },
+  "4": {
+    "class_type": "ImageQuantize",
+    "inputs": {
+      "image": [
+        "3",
+        0
+      ],
+      "colors": 8,
+      "dither": "none"
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "filename_prefix": "L12-test"
+    }
+  },
+  "6": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ],
+      "seed": 201,
+      "strength": 0.012
+    }
+  },
+  "7": {
+    "class_type": "ImageQuantize",
+    "inputs": {
+      "image": [
+        "6",
+        0
+      ],
+      "colors": 16,
+      "dither": "none"
+    }
+  },
+  "8": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "7",
+        0
+      ],
+      "filename_prefix": "L12-test"
+    }
+  },
+  "9": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ],
+      "seed": 202,
+      "strength": 0.012
+    }
+  },
+  "10": {
+    "class_type": "ImageQuantize",
+    "inputs": {
+      "image": [
+        "9",
+        0
+      ],
+      "colors": 32,
+      "dither": "none"
+    }
+  },
+  "11": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "10",
+        0
+      ],
+      "filename_prefix": "L12-test"
+    }
+  },
+  "12": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ],
+      "seed": 203,
+      "strength": 0.012
+    }
+  },
+  "13": {
+    "class_type": "ImageQuantize",
+    "inputs": {
+      "image": [
+        "12",
+        0
+      ],
+      "colors": 64,
+      "dither": "none"
+    }
+  },
+  "14": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "13",
+        0
+      ],
+      "filename_prefix": "L12-test"
+    }
+  }
+}
